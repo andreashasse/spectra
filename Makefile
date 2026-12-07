@@ -73,6 +73,10 @@ release:
 		git status --short; \
 		exit 1; \
 	fi
+	@rebar3 hex user whoami > /dev/null 2>&1 || { \
+		echo "Error: 'rebar3 hex user whoami' fails. Use rebar3 >= 3.28.0 (see mise.toml) and run 'rebar3 hex user auth'."; \
+		exit 1; \
+	}
 	@echo "Last 5 tags:"
 	@git tag --sort=-version:refname | head -n 5
 	@echo ""

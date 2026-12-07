@@ -1,0 +1,10 @@
+# Tool versions for local development and releases. Install them with `mise install`.
+# Keep in step with the CI matrix in .github/workflows/ci.yml.
+[tools]
+erlang = "28.5.0.6"
+elixir = "1.18.4"
+# 3.28.0 is the first rebar3 that the current rebar3_hex plugin works with;
+# 3.27.0 crashes in `rebar3 hex ...` with `undef rebar_hex_auth:client_id/0`.
+rebar = "3.28.0"
+# ELP's eqwalizer crashes on JDK 27; use an LTS.
+java = "temurin-21"
