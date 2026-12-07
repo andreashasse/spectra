@@ -27,7 +27,8 @@
 -type function_doc() :: #{
     summary => binary(),
     description => binary(),
-    deprecated => boolean()
+    deprecated => boolean(),
+    tags => [binary()]
 }.
 
 -type sp_type_meta() :: #{

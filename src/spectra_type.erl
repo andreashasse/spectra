@@ -171,7 +171,7 @@ add_doc_field(examples_function, {Module, Function, Args} = MFA, Acc) when
 add_doc_field(Key, Value, _Acc) ->
     erlang:error({invalid_spectra_field, Key, Value}).
 
--doc "Like `normalize_doc/1` but for function-level `-spectra()` annotations. Accepts `summary`, `description`, and `deprecated`.".
+-doc "Like `normalize_doc/1` but for function-level `-spectra()` annotations. Accepts `summary`, `description`, `deprecated`, and `tags`.".
 -spec normalize_function_doc(map()) -> spectra:function_doc().
 normalize_function_doc(DocMap) ->
     maps:fold(fun add_function_doc_field/3, #{}, DocMap).
@@ -183,5 +183,10 @@ add_function_doc_field(description, Value, Acc) when is_binary(Value) ->
     Acc#{description => Value};
 add_function_doc_field(deprecated, Value, Acc) when is_boolean(Value) ->
     Acc#{deprecated => Value};
+add_function_doc_field(tags, Value, Acc) when is_list(Value) ->
+    case lists:all(fun erlang:is_binary/1, Value) of
+        true -> Acc#{tags => Value};
+        false -> erlang:error({invalid_spectra_field, tags, Value})
+    end;
 add_function_doc_field(Key, Value, _Acc) ->
     erlang:error({invalid_spectra_field, Key, Value}).
