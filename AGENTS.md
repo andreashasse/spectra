@@ -18,36 +18,19 @@ Spectra is a type-safe data validation library for Erlang inspired by Pydantic. 
 - Supports multiple formats including:
   * JSON
   * OpenAPI Spec
+  * DynamoDB's JSON flavor
 
-## Build & Test Commands
+## Commands
 
-### Standard Workflow
-After each change, run:
-```bash
-mise run format        # Format code
-mise run build-test    # Run all checks
-```
+Tasks live in `mise.toml`; `mise tasks` lists them. After each change run `mise run format` then `mise run build-test`. When `build-test` succeeds, look for cleanup opportunities, then run `mise run proper`. To run one eunit module: `rebar3 eunit --module=MODULE_NAME`.
 
-When `mise run build-test` succeeds, review the code for cleanup opportunities.
-Once cleanup is done, run `mise run proper` to verify property-based tests.
+## Git Workflow
 
-### Building
-```bash
-mise run compile             # Same via mise
-```
+- Never commit directly to `main`: it is protected and pushes are rejected. Work on a feature or release branch.
 
-### Testing
-```bash
-rebar3 eunit --module=MODULE_NAME    # Run single test module (e.g., spectra_abstract_code_test)
-mise run test                            # Run tests (includes Elixir compilation if available)
-mise run proper                          # Same via mise
-```
+## Lint Rules
 
-### Full Build
-```bash
-mise run build-test           # Run all checks: compile, xref, type_check, test, dialyzer, hank, check_app_calls, format_verify, cover
-mise run all                  # Run format, build-test, doc
-```
+- When a lint diagnostic includes a code (e.g. W0032) and a link, follow the link to understand the rule before attempting a fix. Do not guess at its meaning.
 
 ## Code Style Guidelines
 
@@ -128,6 +111,8 @@ endpoint(Method, Path, Doc) ->
 - Include type definitions in test modules for testing type extraction
 - **Unit tests should call public API**: Test decoders, encoders and schemas via `spectra.erl`, not internal modules like `spectra_json.erl`
 - **When property-based tests find bugs**: Create a unit test that reproduces the error, then fix it
+- **All changes come with unit tests** (positive and negative where applicable)
+- **Don't hardcode internal records** (`#sp_map{}`, `#sp_rec{}`, `#sp_simple_type{}`, ...) in tests. Define the type in a helper module in `test/`, then get it with `spectra_abstract_code:types_in_module(helper_module)` and `spectra_type_info:get_type(TypeInfo, type_name, 0)`. This keeps tests readable and decoupled from internal record formats
 
 ### Type System Internals
 - `sp_type()`: Internal representation of Erlang types
