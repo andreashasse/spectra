@@ -28,7 +28,7 @@ encode_nested_test() ->
         {ok, #{
             <<"name">> => <<"s">>,
             <<"origin">> => #{<<"x">> => 1, <<"y">> => 2},
-            <<"tags">> => [<<"a">>]
+            <<"tags">> => [a]
         }},
         spectra:encode(json, ?TYPES, shape, Shape, [pre_encoded])
     ).
