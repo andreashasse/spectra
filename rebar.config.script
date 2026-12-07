@@ -1,0 +1,16 @@
+%% Native records (EEP-79) are a syntax error before OTP 29, so their tests
+%% live in test_native_records and are only compiled on OTP 29 and later.
+case list_to_integer(erlang:system_info(otp_release)) >= 29 of
+    true ->
+        {profiles, Profiles} = lists:keyfind(profiles, 1, CONFIG),
+        {test, Test} = lists:keyfind(test, 1, Profiles),
+        NewTest = [
+            {extra_src_dirs, ["test", "test_native_records"]},
+            {eunit_tests, [{application, spectra}, {dir, "test"}, {dir, "test_native_records"}]}
+            | Test
+        ],
+        NewProfiles = lists:keystore(test, 1, Profiles, {test, NewTest}),
+        lists:keystore(profiles, 1, CONFIG, {profiles, NewProfiles});
+    false ->
+        CONFIG
+end.

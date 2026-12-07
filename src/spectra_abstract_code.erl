@@ -63,7 +63,7 @@ types_in_forms(Module, Forms) ->
     %% preceding __spectra_type_info__/0 is consumed normally, then drop the
     %% generated entry so the extracted type_info is identical whether or
     %% not spectra_transform was applied.
-    ExtractedNamedTypes = process_forms_with_docs(Forms),
+    ExtractedNamedTypes = process_forms_with_docs(qualify_imported_records(Forms)),
     NamedTypes = [T || T <- ExtractedNamedTypes, not is_generated_type_info_named_type(T)],
     Behaviours = [B || {attribute, _, behaviour, B} <- Forms],
     IsBehaviour =
@@ -137,6 +137,9 @@ attach_doc({{record, _Name} = Key, Record}, DocMap) ->
         apply_type_parameters(
             spectra_type:add_doc_to_type(AliasedRecord, CleanDocMap), DocMap
         )};
+attach_doc({{native_record, Name}, Record}, DocMap) ->
+    {{record, Name}, AttachedRecord} = attach_doc({{record, Name}, Record}, DocMap),
+    {{native_record, Name}, AttachedRecord};
 attach_doc({{function, _Name, _Arity} = Key, FuncSpecs}, DocMap) ->
     Doc = spectra_type:normalize_function_doc(DocMap),
     Tagged = [
@@ -286,6 +289,9 @@ apply_type_parameters(Type, #{}) ->
 build_type_info(Module, IsBehaviour, NamedTypes) ->
     lists:foldl(fun build_type_info_fold/2, spectra_type_info:new(Module, IsBehaviour), NamedTypes).
 
+build_type_info_fold({{native_record, Name}, #sp_rec{} = Record}, TypeInfo) ->
+    Module = spectra_type_info:get_module(TypeInfo),
+    build_type_info_fold({{record, Name}, Record#sp_rec{native_module = Module}}, TypeInfo);
 build_type_info_fold({{type, Name, Arity}, Type}, TypeInfo) ->
     TaggedType = spectra_type:update_meta(Type, #{name => {type, Name, Arity}}),
     spectra_type_info:add_type(TypeInfo, Name, Arity, TaggedType);
@@ -300,6 +306,7 @@ build_type_info_fold({{function, Name, Arity}, FuncSpec}, TypeInfo) ->
 -type type_form_result() ::
     {{type, atom(), arity()}, spectra:sp_type()}
     | {{record, atom()}, spectra:sp_type()}
+    | {{native_record, atom()}, spectra:sp_type()}
     | {{function, atom(), arity()}, [spectra:sp_function_spec()]}.
 
 type_in_form({attribute, _, record, {RecordName, Fields}}) when
@@ -312,16 +319,25 @@ type_in_form({attribute, _, record, {RecordName, Fields}}) when
             fields = FieldInfos,
             arity = length(FieldInfos) + 1
         }}};
+type_in_form({attribute, _, native_record, {RecordName, Fields}}) when
+    is_list(Fields) andalso is_atom(RecordName)
+->
+    FieldInfos = lists:map(fun record_field_info/1, Fields),
+    {true,
+        {{native_record, RecordName}, #sp_rec{
+            name = RecordName,
+            fields = FieldInfos,
+            arity = length(FieldInfos) + 1
+        }}};
 type_in_form({attribute, _, TypeOrOpaque, {TypeName, {_, _, record, Attrs}, [] = Args}}) when
     is_atom(TypeName) andalso
+        Attrs =/= [] andalso
         (TypeOrOpaque =:= type orelse TypeOrOpaque =:= opaque orelse TypeOrOpaque =:= nominal)
 ->
     %% FIXME: Sort out why this function clause differs from all others.
     true = is_list(Attrs),
-    {RecordName, FieldTypes} = record_field_types(Attrs),
     TypeArity = length(Args),
-    Record = #sp_rec_ref{record_name = RecordName, field_types = FieldTypes},
-    {true, {{type, TypeName, TypeArity}, Record}};
+    {true, {{type, TypeName, TypeArity}, record_ref(Attrs)}};
 type_in_form({attribute, _, TypeOrOpaque, {TypeName, Type, Args}}) when
     is_atom(TypeName) andalso
         is_list(Args) andalso
@@ -399,6 +415,60 @@ type_in_form({attribute, _, TypeOrOpaque, _} = T) when
 type_in_form(_) ->
     false.
 
+-spec record_ref(list()) -> #sp_rec_ref{}.
+record_ref([{tuple, _, [{atom, _, Module}, {atom, _, RecordName}]}]) when
+    is_atom(Module) andalso is_atom(RecordName)
+->
+    %% Remote native record reference: #Module:RecordName{}
+    #sp_rec_ref{record_name = RecordName, field_types = [], module = Module};
+record_ref(Attrs) ->
+    {RecordName, FieldTypes} = record_field_types(Attrs),
+    #sp_rec_ref{record_name = RecordName, field_types = FieldTypes}.
+
+-doc """
+Rewrites local references to native records imported with
+`-import_record(Module, [Name])` into remote references (`#Module:Name{}`),
+so they resolve against the module that defines the record.
+""".
+-spec qualify_imported_records(list()) -> list().
+qualify_imported_records(Forms) ->
+    case
+        maps:from_list([
+            {Name, Module}
+         || {attribute, _, import_record, {Module, Names}} <- Forms,
+            Name <- Names
+        ])
+    of
+        Imports when map_size(Imports) =:= 0 ->
+            Forms;
+        Imports ->
+            [qualify_imported_records_in_form(Form, Imports) || Form <- Forms]
+    end.
+
+-spec qualify_imported_records_in_form(term(), #{atom() => module()}) -> term().
+qualify_imported_records_in_form({attribute, _, Kind, _} = Form, Imports) when
+    Kind =:= type orelse Kind =:= opaque orelse Kind =:= nominal orelse
+        Kind =:= spec orelse Kind =:= record orelse Kind =:= native_record
+->
+    qualify_imported_record_refs(Form, Imports);
+qualify_imported_records_in_form(Form, _Imports) ->
+    Form.
+
+-spec qualify_imported_record_refs(term(), #{atom() => module()}) -> term().
+qualify_imported_record_refs({type, A, record, [{atom, AN, Name}]} = Ref, Imports) ->
+    case Imports of
+        #{Name := Module} ->
+            {type, A, record, [{tuple, AN, [{atom, AN, Module}, {atom, AN, Name}]}]};
+        #{} ->
+            Ref
+    end;
+qualify_imported_record_refs(Tuple, Imports) when is_tuple(Tuple) ->
+    list_to_tuple(qualify_imported_record_refs(tuple_to_list(Tuple), Imports));
+qualify_imported_record_refs(List, Imports) when is_list(List) ->
+    [qualify_imported_record_refs(E, Imports) || E <- List];
+qualify_imported_record_refs(Other, _Imports) ->
+    Other.
+
 -spec record_field_types(list()) -> {atom(), [spectra:record_field_arg()]}.
 record_field_types(Attrs) ->
     [{atom, _, RecordName} | FieldInfo] = Attrs,
@@ -467,9 +537,11 @@ field_info_to_type({TypeOrOpaque, _, Type, TypeAttrs}) when
         (TypeOrOpaque =:= type orelse TypeOrOpaque =:= opaque orelse TypeOrOpaque =:= nominal)
 ->
     case Type of
+        record when TypeAttrs =:= [] ->
+            %% record(): any native record (OTP 29+)
+            [#sp_simple_type{type = native_record}];
         record ->
-            {SubTypeRecordName, FieldTypes} = record_field_types(TypeAttrs),
-            [#sp_rec_ref{record_name = SubTypeRecordName, field_types = FieldTypes}];
+            [record_ref(TypeAttrs)];
         map ->
             MapFields = lists:flatmap(fun map_field_info/1, TypeAttrs),
             {StructName, NewMapFields} = extract_struct_name(MapFields),

@@ -21,6 +21,8 @@
     name :: atom(),
     fields :: [#sp_rec_field{}],
     arity :: pos_integer(),
+    %% undefined for a tuple record; for a native record (OTP 29+), the module that defines it.
+    native_module = undefined :: undefined | module(),
     meta = #{} :: spectra:sp_type_meta()
 }).
 -record(sp_type_with_variables, {
@@ -45,6 +47,9 @@
 -record(sp_rec_ref, {
     record_name :: spectra:user_type_name(),
     field_types :: [spectra:record_field_arg()],
+    %% undefined for a record in the module being resolved; set for a remote
+    %% native record reference (`#mod:name{}`) or an imported native record.
+    module = undefined :: undefined | module(),
     meta = #{} :: spectra:sp_type_meta()
 }).
 -record(sp_remote_type, {
