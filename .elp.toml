@@ -127,5 +127,9 @@ ignore_modules = [
     "field_alias_remote_type_a",
     "field_alias_remote_type_b",
     "spectra_attr_interaction_test",
-    "spectra_attr_interaction_base"
+    "spectra_attr_interaction_base",
+    "native_record_test",
+    "native_record_types",
+    "native_record_consumer",
+    "native_record_importer"
 ]

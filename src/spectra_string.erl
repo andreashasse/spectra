@@ -57,7 +57,8 @@ from_string(
         Result ->
             Result
     end;
-from_string(TypeInfo, #sp_rec_ref{record_name = RecordName} = RecordRef, String, Config) ->
+from_string(TypeInfo0, #sp_rec_ref{record_name = RecordName} = RecordRef, String, Config) ->
+    TypeInfo = spectra_util:record_ref_type_info(TypeInfo0, RecordRef, Config),
     TypeRef = {record, RecordName},
     Module = spectra_type_info:get_module(TypeInfo),
     case
@@ -89,6 +90,7 @@ from_string(
     end;
 from_string(_TypeInfo, #sp_simple_type{type = NotSupported} = T, _String, _Config) when
     NotSupported =:= pid orelse
+        NotSupported =:= native_record orelse
         NotSupported =:= port orelse
         NotSupported =:= reference orelse
         NotSupported =:= bitstring orelse
@@ -170,7 +172,8 @@ to_string(
         Result ->
             Result
     end;
-to_string(TypeInfo, #sp_rec_ref{record_name = RecordName} = RecordRef, Data, Config) ->
+to_string(TypeInfo0, #sp_rec_ref{record_name = RecordName} = RecordRef, Data, Config) ->
+    TypeInfo = spectra_util:record_ref_type_info(TypeInfo0, RecordRef, Config),
     TypeRef = {record, RecordName},
     Module = spectra_type_info:get_module(TypeInfo),
     case
@@ -202,6 +205,7 @@ to_string(
     end;
 to_string(_TypeInfo, #sp_simple_type{type = NotSupported} = T, _Data, _Config) when
     NotSupported =:= pid orelse
+        NotSupported =:= native_record orelse
         NotSupported =:= port orelse
         NotSupported =:= reference orelse
         NotSupported =:= bitstring orelse

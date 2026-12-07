@@ -128,6 +128,7 @@ Return type for codec `decode/4` callbacks. See `spectra_codec`.
     | reference
     | pid
     | port
+    | native_record
     | iolist
     | iodata
     | none

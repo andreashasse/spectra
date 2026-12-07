@@ -125,7 +125,8 @@ do_to_schema(
         Schema ->
             Schema
     end;
-do_to_schema(TypeInfo, #sp_rec_ref{record_name = N} = RecordRef, Config) ->
+do_to_schema(TypeInfo0, #sp_rec_ref{record_name = N} = RecordRef, Config) ->
+    TypeInfo = spectra_util:record_ref_type_info(TypeInfo0, RecordRef, Config),
     TypeRef = {record, N},
     Module = spectra_type_info:get_module(TypeInfo),
     case
@@ -249,6 +250,7 @@ do_to_schema(TypeInfo, #sp_rec{} = RecordInfo, Config) ->
 %% Unsupported types
 do_to_schema(_TypeInfo, #sp_simple_type{type = NotSupported} = Type, _Config) when
     NotSupported =:= pid orelse
+        NotSupported =:= native_record orelse
         NotSupported =:= port orelse
         NotSupported =:= reference orelse
         NotSupported =:= bitstring orelse
