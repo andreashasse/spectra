@@ -184,9 +184,12 @@ add_function_doc_field(description, Value, Acc) when is_binary(Value) ->
 add_function_doc_field(deprecated, Value, Acc) when is_boolean(Value) ->
     Acc#{deprecated => Value};
 add_function_doc_field(tags, Value, Acc) when is_list(Value) ->
-    case lists:all(fun erlang:is_binary/1, Value) of
-        true -> Acc#{tags => Value};
-        false -> erlang:error({invalid_spectra_field, tags, Value})
-    end;
+    Acc#{tags => [validate_tag(Value, Tag) || Tag <- Value]};
 add_function_doc_field(Key, Value, _Acc) ->
     erlang:error({invalid_spectra_field, Key, Value}).
+
+-spec validate_tag(term(), term()) -> binary().
+validate_tag(_Tags, Tag) when is_binary(Tag) ->
+    Tag;
+validate_tag(Tags, _Tag) ->
+    erlang:error({invalid_spectra_field, tags, Tags}).
