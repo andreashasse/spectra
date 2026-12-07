@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.2] - 2026-12-07
+
+### Added
+- A function-level `-spectra(#{tags => [<<"partner">>]})` annotation accepts `tags`, a list of binaries. Code that builds an endpoint from the function's doc, as Spectral's `endpoint/5` does, now gets the tags on the operation. A `tags` value that is not a list of binaries raises `{invalid_spectra_field, tags, Value}`.
+
 ## [0.17.1] - 2026-11-24
 
 ### Security

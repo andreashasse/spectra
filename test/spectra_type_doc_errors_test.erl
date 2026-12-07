@@ -179,6 +179,23 @@ spectra_before_function_spec_test() ->
 
     file:delete(TempFile).
 
+function_doc_tags_test() ->
+    ?assertEqual(
+        #{tags => [<<"partner">>, <<"beta">>]},
+        spectra_type:normalize_function_doc(#{tags => [<<"partner">>, <<"beta">>]})
+    ),
+    ?assertEqual(#{tags => []}, spectra_type:normalize_function_doc(#{tags => []})).
+
+function_doc_invalid_tags_test() ->
+    ?assertError(
+        {invalid_spectra_field, tags, [partner]},
+        spectra_type:normalize_function_doc(#{tags => [partner]})
+    ),
+    ?assertError(
+        {invalid_spectra_field, tags, <<"partner">>},
+        spectra_type:normalize_function_doc(#{tags => <<"partner">>})
+    ).
+
 invalid_field_in_function_doc_test() ->
     ?assertError(
         {invalid_spectra_field, title, <<"Bad">>},
