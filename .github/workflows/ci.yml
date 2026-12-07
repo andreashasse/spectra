@@ -10,10 +10,15 @@ jobs:
   test:
     runs-on: ubuntu-latest
 
+    env:
+      # The tools come from the setup steps below, which the matrix varies. mise only runs
+      # the tasks from mise.toml here, so it must not install or use its own pinned tools.
+      MISE_DISABLE_TOOLS: erlang,elixir,rebar,java
+
     strategy:
       matrix:
         otp: ["29", "28", "27"]
-        rebar3: ["3.27"]
+        rebar3: ["3.28"]
         include:
           # ELP (used by the lint and type_check steps) ships per-OTP builds.
           - otp: "29"
@@ -42,6 +47,12 @@ jobs:
           echo "${{ github.workspace }}/bin" >> $GITHUB_PATH
           echo "ELP installed at ${{ github.workspace }}/bin/elp"
 
+      - name: Setup mise (task runner only)
+        uses: jdx/mise-action@v2
+        with:
+          install: false
+          cache: false
+
       - name: Setup uv
         uses: astral-sh/setup-uv@v6
 
@@ -56,36 +67,36 @@ jobs:
             ${{ runner.os }}-rebar3-${{ matrix.otp }}-
 
       - name: Compile
-        run: make compile
+        run: mise run compile
 
       - name: Run tests
-        run: make test
+        run: mise run test
 
       - name: Run property-based tests
-        run: make proper
+        run: mise run proper
 
       - name: Type check
         if: matrix.elp_build
-        run: make type_check
+        run: mise run type_check
 
       - name: Check format
-        run: make format_verify
+        run: mise run format_verify
 
       - name: Dialyzer
-        run: make dialyzer
+        run: mise run dialyzer
 
       - name: Run Hank
-        run: make hank
+        run: mise run hank
 
       - name: Build docs
-        run: make doc
+        run: mise run doc
 
       - name: Lint
         if: matrix.elp_build
-        run: make lint
+        run: mise run lint
 
       - name: Generate coverage report
-        run: make cover
+        run: mise run cover
 
       - name: Upload coverage report
         uses: actions/upload-artifact@v4

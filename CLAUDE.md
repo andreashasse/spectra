@@ -5,11 +5,11 @@ spectra - A data validation library for Erlang inspired by Pydantic
 
 ## Commands to run after each change
 ```bash
-make format
-make build-test
+mise run format
+mise run build-test
 ```
-When `make build-test` succeeds, see if you can cleanup the code.
-Once that is done, run `make proper`.
+When `mise run build-test` succeeds, see if you can cleanup the code.
+Once that is done, run `mise run proper`.
 
 ## Git Workflow
   - Never commit directly to the `main` branch — it is protected and pushes will be rejected. Always work on a feature or release branch.

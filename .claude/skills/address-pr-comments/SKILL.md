@@ -115,16 +115,16 @@ Once the user confirms (or corrects the plan), work through all approved "Must f
 ### If the fix is a bug:
 
 1. **Write a failing test first.** Add a test to the appropriate file in `test/` that reproduces the exact problem described. The test must fail before the fix.
-2. Run `make build-test` to confirm the test fails.
+2. Run `mise run build-test` to confirm the test fails.
 3. Implement the fix in the source code.
-4. Run `make build-test` to confirm the test now passes.
-5. Run `make proper` to verify no property tests regress.
+4. Run `mise run build-test` to confirm the test now passes.
+5. Run `mise run proper` to verify no property tests regress.
 
 ### If the fix is a style or design problem:
 
 1. Apply the fix to the code.
 2. Consider: **Is this a pattern that will recur?** If so, add a concise guideline to `CLAUDE.md` under the appropriate section to prevent the same issue from appearing in future code. Keep CLAUDE.md additions short and actionable — one bullet or sentence.
-3. Run `make format && make build-test` after any code changes.
+3. Run `mise run format && mise run build-test` after any code changes.
 
 ### If the fix is "nice to have" or disagreed with:
 
@@ -149,9 +149,9 @@ gh pr comment PR_NUMBER --body "Opened #ISSUE_NUMBER to track: BRIEF_DESCRIPTION
 After all fixes are applied:
 
 ```bash
-make format
-make build-test
-make proper
+mise run format
+mise run build-test
+mise run proper
 ```
 
 All tests must pass before finishing.
