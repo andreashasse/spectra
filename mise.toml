@@ -139,9 +139,6 @@ rebar3 hex user whoami > /dev/null 2>&1 || {
 }
 grep -q "^## \[$tag\]" CHANGELOG.md || { echo "Error: CHANGELOG.md has no '## [$tag]' section."; exit 1; }
 grep -q "~> $tag" README.md || { echo "Error: README.md does not show '~> $tag' in its install instructions."; exit 1; }
-echo "Last 5 tags:"
-git tag --sort=-version:refname | head -n 5
-echo ""
 git tag "$tag" || exit 1
 # The publish step asks for confirmation, so it reads from the terminal.
 if rebar3 compile && rebar3 hex build && rebar3 hex publish < /dev/tty; then
