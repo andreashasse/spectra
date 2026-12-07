@@ -24,29 +24,29 @@ Spectra is a type-safe data validation library for Erlang inspired by Pydantic. 
 ### Standard Workflow
 After each change, run:
 ```bash
-make format        # Format code
-make build-test    # Run all checks
+mise run format        # Format code
+mise run build-test    # Run all checks
 ```
 
-When `make build-test` succeeds, review the code for cleanup opportunities.
-Once cleanup is done, run `make proper` to verify property-based tests.
+When `mise run build-test` succeeds, review the code for cleanup opportunities.
+Once cleanup is done, run `mise run proper` to verify property-based tests.
 
 ### Building
 ```bash
-make compile             # Same via Makefile
+mise run compile             # Same via mise
 ```
 
 ### Testing
 ```bash
 rebar3 eunit --module=MODULE_NAME    # Run single test module (e.g., spectra_abstract_code_test)
-make test                            # Run tests (includes Elixir compilation if available)
-make proper                          # Same via Makefile
+mise run test                            # Run tests (includes Elixir compilation if available)
+mise run proper                          # Same via mise
 ```
 
 ### Full Build
 ```bash
-make build-test           # Run all checks: compile, xref, type_check, test, dialyzer, hank, check_app_calls, format_verify, cover
-make all                  # Run format, build-test, doc
+mise run build-test           # Run all checks: compile, xref, type_check, test, dialyzer, hank, check_app_calls, format_verify, cover
+mise run all                  # Run format, build-test, doc
 ```
 
 ## Code Style Guidelines

@@ -54,7 +54,7 @@ Keep the entries already under `## [Unreleased]`. Contributors write them in the
 
 ### Thank contributors
 
-The GitHub release notes are this changelog section (see `make release`). GitHub links every `@login` in them and lists those users as contributors on the release page. So credit each change made by someone other than `andreashasse`.
+The GitHub release notes are this changelog section (see `mise run release`). GitHub links every `@login` in them and lists those users as contributors on the release page. So credit each change made by someone other than `andreashasse`.
 
 List the PRs merged since the last tag:
 ```bash
@@ -141,7 +141,7 @@ Then proceed based on the answer:
 
 - Do NOT modify `src/spectra.app.src` - it uses `{vsn, "git"}` which gets version from git tags
 - Do NOT modify `rebar.config` - it doesn't contain version information
-- Do NOT run `make release` - the user will do that after the PR is merged
+- Do NOT run `mise run release` - the user will do that after the PR is merged
 - Try to write clear, user-focused changelog entries
 - Group related changes together
 - Omit internal refactorings unless they significantly impact users

@@ -34,7 +34,7 @@ Do NOT remove:
 - Module/function doc comments that add real value
 - Comments that reference issues, specs, or external context
 
-After removing, run `make format` to re-format.
+After removing, run `mise run format` to re-format.
 
 ## Step 3: Check Test Coverage
 
@@ -50,7 +50,7 @@ If a function is missing a positive or negative test, write one. Place new tests
 
 After adding tests, run:
 ```bash
-make build-test
+mise run build-test
 ```
 
 Report which tests were added and which functions they cover.
@@ -88,8 +88,8 @@ For each loosely-typed spec you find:
 
 After changes, run:
 ```bash
-make format
-make build-test
+mise run format
+mise run build-test
 ```
 
 ## Step 6: Review PR Title and Description
@@ -118,10 +118,10 @@ gh pr edit --title "new title" --body "new body"
 Run the full test suite including property-based tests:
 
 ```bash
-make proper
+mise run proper
 ```
 
-If `make proper` fails, investigate and fix before finishing.
+If `mise run proper` fails, investigate and fix before finishing.
 
 ## Step 8: Summary
 
