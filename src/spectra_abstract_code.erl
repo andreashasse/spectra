@@ -463,11 +463,15 @@ qualify_imported_record_refs({type, A, record, [{atom, AN, Name}]} = Ref, Import
             Ref
     end;
 qualify_imported_record_refs(Tuple, Imports) when is_tuple(Tuple) ->
-    list_to_tuple(qualify_imported_record_refs(tuple_to_list(Tuple), Imports));
+    list_to_tuple(qualify_imported_record_refs_in_list(tuple_to_list(Tuple), Imports));
 qualify_imported_record_refs(List, Imports) when is_list(List) ->
-    [qualify_imported_record_refs(E, Imports) || E <- List];
+    qualify_imported_record_refs_in_list(List, Imports);
 qualify_imported_record_refs(Other, _Imports) ->
     Other.
+
+-spec qualify_imported_record_refs_in_list([term()], #{atom() => module()}) -> [term()].
+qualify_imported_record_refs_in_list(List, Imports) ->
+    [qualify_imported_record_refs(E, Imports) || E <- List].
 
 -spec record_field_types(list()) -> {atom(), [spectra:record_field_arg()]}.
 record_field_types(Attrs) ->
