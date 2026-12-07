@@ -112,10 +112,11 @@ rm -f test/perf_benchmark.beam
 '''
 
 [tasks.release]
-description = "Tag, publish to Hex and create the GitHub release (run on main)"
-shell = "bash -c"
-raw = true
+description = "Tag, publish to Hex and create the GitHub release (run on main), e.g. mise run release 0.17.2"
+usage = 'arg "<tag>" help="The version to release, as in CHANGELOG.md and the git tag, e.g. 0.17.2"'
 run = '''
+#!/usr/bin/env bash
+tag="$usage_tag"
 branch=$(git rev-parse --abbrev-ref HEAD)
 if [ "$branch" != "main" ]; then
   echo "Error: You must be on the main branch to release (currently on '$branch')."
@@ -136,15 +137,11 @@ rebar3 hex user whoami > /dev/null 2>&1 || {
   echo "Error: 'rebar3 hex user whoami' fails. Use rebar3 >= 3.28.0 (see mise.toml) and run 'rebar3 hex user auth'."
   exit 1
 }
-echo "Last 5 tags:"
-git tag --sort=-version:refname | head -n 5
-echo ""
-read -r -p "Enter the next tag (e.g., 1.0.0): " tag
-[ -n "$tag" ] || { echo "Tag cannot be empty. Aborted."; exit 1; }
-read -r -p "Did you update the README install instructions _AND_ CHANGELOG.md? (Y/N) " a
-[ "$a" = "Y" ] || { echo "Aborted."; exit 1; }
+grep -q "^## \[$tag\]" CHANGELOG.md || { echo "Error: CHANGELOG.md has no '## [$tag]' section."; exit 1; }
+grep -q "~> $tag" README.md || { echo "Error: README.md does not show '~> $tag' in its install instructions."; exit 1; }
 git tag "$tag" || exit 1
-if rebar3 compile && rebar3 hex build && rebar3 hex publish; then
+# The publish step asks for confirmation, so it reads from the terminal.
+if rebar3 compile && rebar3 hex build && rebar3 hex publish < /dev/tty; then
   git push origin "$tag" &&
   gh release create "$tag" --title "v$tag" --notes "$(sed -n "/## \[$tag\]/,/## \[/p" CHANGELOG.md | sed '$d' | tail -n +2)" &&
   echo "Released and tagged as $tag"
