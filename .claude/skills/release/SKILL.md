@@ -142,6 +142,7 @@ Then proceed based on the answer:
 - Do NOT modify `src/spectra.app.src` - it uses `{vsn, "git"}` which gets version from git tags
 - Do NOT modify `rebar.config` - it doesn't contain version information
 - Do NOT run `mise run release` - the user will do that after the PR is merged
+- When the release commit is ready, end by telling the user the exact command to run on `main` after the PR is merged, with the version you prepared: `mise run release X.Y.Z` (for example `mise run release 0.17.2`). The task refuses to run unless CHANGELOG.md has a `## [X.Y.Z]` section and the README install instructions show `~> X.Y.Z`.
 - Try to write clear, user-focused changelog entries
 - Group related changes together
 - Omit internal refactorings unless they significantly impact users
