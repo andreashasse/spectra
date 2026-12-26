@@ -797,6 +797,13 @@ check_type_from_json(atom, Json) when is_binary(Json) ->
         error:badarg ->
             false
     end;
+check_type_from_json(float, Json) when is_integer(Json) ->
+    try
+        {true, float(Json)}
+    catch
+        error:badarg ->
+            false
+    end;
 check_type_from_json(map, Json) when is_map(Json) ->
     {true, Json};
 check_type_from_json(Type, Json) ->

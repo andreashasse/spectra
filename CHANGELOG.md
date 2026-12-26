@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Decoding JSON for `float()` now accepts whole-number JSON values (such as `1`, `0`, `-42`) and converts them with `float/1`, matching the generated JSON Schema (`{"type": "number", "format": "float"}`). Integers outside IEEE-754 float range still return a `type_mismatch` error, and encoding `float()` still requires an Erlang float.
+
 ## [0.17.2] - 2026-12-07
 
 ### Added
