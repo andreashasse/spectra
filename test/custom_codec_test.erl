@@ -1,6 +1,7 @@
 -module(custom_codec_test).
 
 -include_lib("eunit/include/eunit.hrl").
+-include("../include/spectra.hrl").
 
 %% Copied from codec_animal_codec to avoid a shared header file.
 -record(cat, {name :: binary(), indoor :: boolean()}).
@@ -759,3 +760,148 @@ waypoint_schema_test() ->
     %% status must NOT have an enum — it is a free binary(), not a literal union
     #{<<"properties">> := #{<<"status">> := StatusSchema}} = Schema,
     ?assertNot(maps:is_key(<<"enum">>, StatusSchema)).
+
+top_level_codec_json_encode_decode_test() ->
+    {ok, Encoded} = spectra:encode(json, codec_geo_module, {type, point, 0}, {1.0, 2.0}),
+    ?assertEqual([1.0, 2.0], json:decode(iolist_to_binary(Encoded))),
+    {ok, EncodedFalse} = spectra:encode(
+        json, codec_geo_module, {type, point, 0}, {1.0, 2.0}, [{pre_encoded, false}]
+    ),
+    ?assertEqual([1.0, 2.0], json:decode(iolist_to_binary(EncodedFalse))),
+    ?assertEqual(
+        {ok, {1.0, 2.0}},
+        spectra:decode(json, codec_geo_module, {type, point, 0}, <<"[1.0, 2.0]">>)
+    ),
+    ?assertEqual(
+        {ok, {1.0, 2.0}},
+        spectra:decode(
+            json, codec_geo_module, {type, point, 0}, <<"[1.0, 2.0]">>, [{pre_decoded, false}]
+        )
+    ).
+
+top_level_codec_json_error_paths_test() ->
+    ?assertMatch(
+        {error, [#sp_error{location = [], type = decode_error}]},
+        spectra:decode(json, codec_geo_module, {type, point, 0}, <<"{bad">>)
+    ),
+    ?assertMatch(
+        {error, [
+            #sp_error{
+                location = [],
+                type = decode_error,
+                ctx = #{
+                    value := [1.0, 2.0],
+                    message := <<"expected binary when pre_decoded option is not set">>
+                }
+            }
+        ]},
+        spectra:decode(json, codec_geo_module, {type, point, 0}, [1.0, 2.0])
+    ),
+    ?assertMatch(
+        {error, [#sp_error{type = type_mismatch}]},
+        spectra:encode(json, codec_geo_module, {type, point, 0}, not_a_tuple)
+    ).
+
+top_level_binary_codec_json_test() ->
+    application:set_env(
+        spectra,
+        codecs,
+        #{{codec_appenv_type_module, {type, token, 0}} => codec_appenv_type_codec}
+    ),
+    try
+        {ok, Encoded} = spectra:encode(
+            json, codec_appenv_type_module, {type, token, 0}, {token, <<"abc123">>}
+        ),
+        ?assertEqual(<<"\"abc123\"">>, iolist_to_binary(Encoded)),
+        ?assertEqual(
+            {ok, {token, <<"abc123">>}},
+            spectra:decode(
+                json, codec_appenv_type_module, {type, token, 0}, <<"\"abc123\"">>
+            )
+        ),
+        ?assertMatch(
+            {error, [#sp_error{location = [], type = decode_error}]},
+            spectra:decode(
+                json, codec_appenv_type_module, {type, token, 0}, <<"abc123">>
+            )
+        )
+    after
+        application:unset_env(spectra, codecs)
+    end.
+
+top_level_record_codec_json_test() ->
+    application:set_env(
+        spectra,
+        codecs,
+        #{{codec_appenv_rec_module, {record, point2d}} => codec_appenv_rec_codec}
+    ),
+    try
+        {ok, Encoded} = spectra:encode(
+            json, codec_appenv_rec_module, {record, point2d}, #{x => 1.5, y => 2.5}
+        ),
+        JsonBin = iolist_to_binary(Encoded),
+        ?assertEqual([1.5, 2.5], json:decode(JsonBin)),
+        ?assertEqual(
+            {ok, #{x => 1.5, y => 2.5}},
+            spectra:decode(json, codec_appenv_rec_module, {record, point2d}, JsonBin)
+        )
+    after
+        application:unset_env(spectra, codecs)
+    end.
+
+top_level_animal_ref_forms_json_test() ->
+    TypeInfo = spectra_test_util:get_module_types(codec_animal_codec),
+    AnimalSpType = spectra_type_info:get_type(TypeInfo, animal, 0),
+    Cat = #cat{name = <<"Whiskers">>, indoor = true},
+    Expected = #{<<"type">> => <<"cat">>, <<"name">> => <<"Whiskers">>, <<"indoor">> => true},
+
+    {ok, EncAtom} = spectra:encode(json, codec_animal_codec, animal, Cat),
+    {ok, EncTuple} = spectra:encode(json, codec_animal_codec, {type, animal, 0}, Cat),
+    {ok, EncSpType} = spectra:encode(json, TypeInfo, AnimalSpType, Cat),
+    JsonBin = iolist_to_binary(EncAtom),
+    ?assertEqual(Expected, json:decode(JsonBin)),
+    ?assertEqual(Expected, json:decode(iolist_to_binary(EncTuple))),
+    ?assertEqual(Expected, json:decode(iolist_to_binary(EncSpType))),
+
+    ?assertEqual({ok, Cat}, spectra:decode(json, codec_animal_codec, animal, JsonBin)),
+    ?assertEqual({ok, Cat}, spectra:decode(json, codec_animal_codec, {type, animal, 0}, JsonBin)),
+    ?assertEqual({ok, Cat}, spectra:decode(json, TypeInfo, AnimalSpType, JsonBin)).
+
+top_level_codec_continue_json_roundtrip_test() ->
+    Cat = #cat{name = <<"Luna">>, indoor = false},
+    {ok, CatEncoded} = spectra:encode(json, codec_animal_codec, {record, cat}, Cat),
+    CatJsonBin = iolist_to_binary(CatEncoded),
+    ?assertEqual(
+        #{<<"name">> => <<"Luna">>, <<"indoor">> => false},
+        json:decode(CatJsonBin)
+    ),
+    ?assertEqual(
+        {ok, Cat},
+        spectra:decode(json, codec_animal_codec, {record, cat}, CatJsonBin)
+    ),
+
+    {ok, NameEncoded} = spectra:encode(json, codec_string_continue_module, name, <<"hello">>),
+    ?assertEqual(<<"\"hello\"">>, iolist_to_binary(NameEncoded)),
+    ?assertEqual(
+        {ok, <<"hello">>},
+        spectra:decode(json, codec_string_continue_module, name, <<"\"hello\"">>)
+    ).
+
+top_level_codec_non_json_string_test() ->
+    application:set_env(
+        spectra,
+        codecs,
+        #{{codec_string_token_module, {type, token, 0}} => codec_string_token_codec}
+    ),
+    try
+        ?assertEqual(
+            {ok, "abc"},
+            spectra:encode(string, codec_string_token_module, token, {token, <<"abc">>})
+        ),
+        ?assertEqual(
+            {ok, {token, <<"abc">>}},
+            spectra:decode(string, codec_string_token_module, token, "abc")
+        )
+    after
+        application:unset_env(spectra, codecs)
+    end.
