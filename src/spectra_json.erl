@@ -637,13 +637,13 @@ do_from_json(_TypeInfo, #sp_simple_type{type = NotSupported} = T, _Value, _Confi
         NotSupported =:= none
 ->
     erlang:error({type_not_supported, T});
-do_from_json(_TypeInfo, #sp_simple_type{type = PrimaryType} = Type, Json, _Config) when
+do_from_json(_TypeInfo, #sp_simple_type{type = PrimaryType} = Type, Json, Config) when
     PrimaryType =:= binary orelse
         PrimaryType =:= nonempty_binary orelse
         PrimaryType =:= string orelse
         PrimaryType =:= nonempty_string
 ->
-    case check_type_from_json(PrimaryType, Json) of
+    case check_type_from_json(PrimaryType, Json, Config) of
         {true, NewValue} ->
             Params = spectra_type:parameters(Type),
             check_string_params(Type, Params, NewValue);
@@ -652,8 +652,8 @@ do_from_json(_TypeInfo, #sp_simple_type{type = PrimaryType} = Type, Json, _Confi
         false ->
             {error, [sp_error:type_mismatch(Type, Json)]}
     end;
-do_from_json(_TypeInfo, #sp_simple_type{type = PrimaryType} = Type, Json, _Config) ->
-    case check_type_from_json(PrimaryType, Json) of
+do_from_json(_TypeInfo, #sp_simple_type{type = PrimaryType} = Type, Json, Config) ->
+    case check_type_from_json(PrimaryType, Json, Config) of
         {true, NewValue} ->
             {ok, NewValue};
         {error, Reason} ->
@@ -782,31 +782,33 @@ string_from_json(Type, Json) ->
             ]}
     end.
 
-check_type_from_json(string, Json) when is_binary(Json) ->
+check_type_from_json(string, Json, _Config) when is_binary(Json) ->
     string_from_json(string, Json);
-check_type_from_json(nonempty_string, Json) when is_binary(Json), byte_size(Json) > 0 ->
+check_type_from_json(nonempty_string, Json, _Config) when is_binary(Json), byte_size(Json) > 0 ->
     string_from_json(nonempty_string, Json);
-check_type_from_json(iodata, Json) when is_binary(Json) ->
+check_type_from_json(iodata, Json, _Config) when is_binary(Json) ->
     {true, Json};
-check_type_from_json(iolist, Json) when is_binary(Json) ->
+check_type_from_json(iolist, Json, _Config) when is_binary(Json) ->
     {true, [Json]};
-check_type_from_json(atom, Json) when is_binary(Json) ->
+check_type_from_json(atom, Json, _Config) when is_binary(Json) ->
     try
         {true, binary_to_existing_atom(Json, utf8)}
     catch
         error:badarg ->
             false
     end;
-check_type_from_json(float, Json) when is_integer(Json) ->
+check_type_from_json(float, Json, #sp_config{float_decoding = allow_integers}) when
+    is_integer(Json)
+->
     try
         {true, float(Json)}
     catch
         error:badarg ->
             false
     end;
-check_type_from_json(map, Json) when is_map(Json) ->
+check_type_from_json(map, Json, _Config) when is_map(Json) ->
     {true, Json};
-check_type_from_json(Type, Json) ->
+check_type_from_json(Type, Json, _Config) ->
     check_type(Type, Json).
 
 check_type_to_json(iodata, Json) when is_binary(Json) ->

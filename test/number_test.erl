@@ -174,3 +174,150 @@ float_union_decode_test() ->
     ?assertEqual({ok, 1}, spectra:decode(json, ?MODULE, int_or_float, <<"1">>)),
     ?assertEqual({ok, 1.5}, spectra:decode(json, ?MODULE, int_or_float, <<"1.5">>)),
     ?assertEqual({ok, 1.0}, spectra:decode(json, ?MODULE, float_or_int, <<"1">>)).
+
+with_float_decoding(Value, Tests) ->
+    {setup,
+        fun() ->
+            Previous = application:get_env(spectra, float_decoding),
+            ok = set_float_decoding(Value),
+            Previous
+        end,
+        fun(Previous) -> ok = restore_float_decoding(Previous) end, Tests}.
+
+set_float_decoding(unset) -> application:unset_env(spectra, float_decoding);
+set_float_decoding(Value) -> application:set_env(spectra, float_decoding, Value).
+
+restore_float_decoding(undefined) -> application:unset_env(spectra, float_decoding);
+restore_float_decoding({ok, Value}) -> application:set_env(spectra, float_decoding, Value).
+
+float_decoding_config_test_() ->
+    [
+        with_float_decoding(unset, [
+            fun default_allows_integers_and_per_call_strict_rejects/0,
+            fun per_call_option_works_with_type_info/0,
+            fun per_call_invalid_float_decoding_raises_badarg/0
+        ]),
+        with_float_decoding(allow_integers, [
+            fun default_allows_integers_and_per_call_strict_rejects/0
+        ]),
+        with_float_decoding(strict, [
+            fun strict_setting_rejects_integers/0,
+            fun strict_setting_allows_per_call_allow_integers/0,
+            fun strict_setting_union_matches_integer_after_float/0
+        ]),
+        with_float_decoding(bogus, [
+            fun invalid_setting_raises_invalid_config/0
+        ])
+    ].
+
+default_allows_integers_and_per_call_strict_rejects() ->
+    ?assertEqual(
+        {ok, #pos{x = 1.0, y = 2.5}},
+        spectra:decode(json, ?MODULE, pos, <<"{\"x\":1,\"y\":2.5}">>)
+    ),
+    ?assertMatch(
+        {error, [
+            #sp_error{
+                location = [x],
+                type = type_mismatch,
+                ctx = #{type := #sp_simple_type{type = float}, value := 1}
+            }
+        ]},
+        spectra:decode(json, ?MODULE, pos, <<"{\"x\":1,\"y\":2.5}">>, [{float_decoding, strict}])
+    ),
+    ?assertMatch(
+        {error, [
+            #sp_error{
+                type = type_mismatch,
+                ctx = #{type := #sp_simple_type{type = float}, value := 1}
+            }
+        ]},
+        spectra:decode(
+            json, ?MODULE, my_float, 1, [pre_decoded, {float_decoding, strict}]
+        )
+    ),
+    ?assertEqual(
+        {ok, #pos{x = 1.0, y = 2.5}},
+        spectra:decode(
+            json, ?MODULE, pos, <<"{\"x\":1.0,\"y\":2.5}">>, [{float_decoding, strict}]
+        )
+    ).
+
+per_call_option_works_with_type_info() ->
+    TypeInfo = spectra_abstract_code:types_in_module(?MODULE),
+    ?assertMatch(
+        {error, [
+            #sp_error{
+                location = [x],
+                type = type_mismatch,
+                ctx = #{type := #sp_simple_type{type = float}, value := 1}
+            }
+        ]},
+        spectra:decode(json, TypeInfo, pos, <<"{\"x\":1,\"y\":2.5}">>, [{float_decoding, strict}])
+    ).
+
+strict_setting_rejects_integers() ->
+    ?assertMatch(
+        {error, [
+            #sp_error{
+                location = [x],
+                type = type_mismatch,
+                ctx = #{type := #sp_simple_type{type = float}, value := 1}
+            }
+        ]},
+        spectra:decode(json, ?MODULE, pos, <<"{\"x\":1,\"y\":2.5}">>)
+    ),
+    ?assertEqual(
+        {ok, #pos{x = 1.0, y = 2.5}},
+        spectra:decode(json, ?MODULE, pos, <<"{\"x\":1.0,\"y\":2.5}">>)
+    ).
+
+strict_setting_allows_per_call_allow_integers() ->
+    ?assertEqual(
+        {ok, #pos{x = 1.0, y = 2.5}},
+        spectra:decode(
+            json, ?MODULE, pos, <<"{\"x\":1,\"y\":2.5}">>, [{float_decoding, allow_integers}]
+        )
+    ).
+
+strict_setting_union_matches_integer_after_float() ->
+    ?assertEqual({ok, 1}, spectra:decode(json, ?MODULE, float_or_int, <<"1">>)),
+    ?assertEqual({ok, 1.5}, spectra:decode(json, ?MODULE, float_or_int, <<"1.5">>)).
+
+invalid_setting_raises_invalid_config() ->
+    ?assertError(
+        {invalid_config, float_decoding, bogus},
+        spectra:decode(json, ?MODULE, my_float, <<"1.0">>)
+    ).
+
+per_call_invalid_float_decoding_raises_badarg() ->
+    assert_float_decoding_badarg([{float_decoding, bogus}], <<"allow_integers or strict">>),
+    assert_float_decoding_badarg([float_decoding], <<"allow_integers or strict">>).
+
+assert_float_decoding_badarg(Options, ExpectedMessage) ->
+    Data = <<"{\"x\":1,\"y\":2.5,\"secret\":\"value\"}">>,
+    try spectra:decode(json, ?MODULE, pos, Data, Options) of
+        Result -> erlang:error({expected_badarg, Options, Result})
+    catch
+        error:badarg:Stacktrace ->
+            [TopFrame | _] = Stacktrace,
+            ?assertMatch({spectra, decode, 5, _}, TopFrame),
+            ?assertNot(contains(TopFrame, Data)),
+            #{5 := Message} = spectra:format_error(badarg, Stacktrace),
+            ?assertNotEqual(nomatch, string:find(Message, ExpectedMessage)),
+            Formatted = unicode:characters_to_binary(
+                erl_error:format_exception(error, badarg, Stacktrace)
+            ),
+            ?assertNotEqual(nomatch, string:find(Formatted, ExpectedMessage))
+    end.
+
+contains(Term, Term) ->
+    true;
+contains(Term, Part) when is_tuple(Term) ->
+    contains(tuple_to_list(Term), Part);
+contains([Head | Tail], Part) ->
+    contains(Head, Part) orelse contains(Tail, Part);
+contains(Term, Part) when is_map(Term) ->
+    contains(maps:to_list(Term), Part);
+contains(_, _) ->
+    false.

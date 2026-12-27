@@ -73,7 +73,8 @@
 -type missing_value() :: undefined | nil.
 -type literal_value() :: integer() | atom() | [].
 -type record_field() :: #sp_rec_field{}.
--type decode_option() :: pre_decoded | {pre_decoded, boolean()}.
+-type decode_option() ::
+    pre_decoded | {pre_decoded, boolean()} | {float_decoding, float_decoding()}.
 -type encode_option() :: pre_encoded | {pre_encoded, boolean()} | {nil_fields, omit | null}.
 -type schema_option() :: pre_encoded | {pre_encoded, boolean()}.
 -type codec_key() :: {module(), sp_type_reference()}.
@@ -97,6 +98,21 @@ A whole value whose type can be missing encodes the missing value as `null`;
 its schema allows `null` unless the setting is `omit`.
 """.
 -type nil_fields() :: omit_or_null | omit | null.
+-doc """
+How JSON decoding handles whole-number values for `float()`. Set it with
+`{spectra, [{float_decoding, Value}]}` or per call via `decode/5`.
+
+- `allow_integers` (the default): whole-number JSON values (such as `1`)
+  are accepted for `float()` and converted with `float/1`, matching the
+  generated JSON Schema (`{"type": "number", "format": "float"}`).
+  Integers outside IEEE-754 float range still return a `type_mismatch`
+  error.
+- `strict`: JSON decoding for `float()` only accepts floating-point JSON
+  numbers and rejects whole-number JSON values with `type_mismatch`.
+
+Encoding `float()` always requires an Erlang float regardless of this setting.
+""".
+-type float_decoding() :: allow_integers | strict.
 -type binary_string_decode_opts() :: map().
 -type binary_string_encode_opts() :: map().
 -doc """
@@ -161,6 +177,7 @@ Return type for codec `decode/4` callbacks. See `spectra_codec`.
     codec_key/0,
     module_types_cache/0,
     nil_fields/0,
+    float_decoding/0,
     schema_option/0,
     sp_config/0
 ]).
@@ -208,6 +225,11 @@ Decodes data from the specified format into an Erlang term based on type informa
 Accepts an options list. Supported options:
 - `pre_decoded`: The input is already a decoded term (e.g. a JSON map from a web framework).
   Skips the deserialization step and passes the value directly to the type decoder.
+- `{float_decoding, allow_integers | strict}`: How JSON decoding handles whole-number
+  values for `float()` for this call only (nested values included). Overrides the
+  `float_decoding` application setting (see `t:float_decoding/0`). Raises `badarg`
+  when the value is not `allow_integers` or `strict`. The error's stack frame holds
+  the arity instead of the arguments, so `Data` is not logged.
 
 ### Example:
 
@@ -225,20 +247,37 @@ Accepts an options list. Supported options:
     Options :: [decode_option()]
 ) ->
     {ok, dynamic()} | {error, [error()]}.
-decode(Format, Module, TypeOrRef, Data, Options) when is_atom(Module) ->
-    Config = get_config(),
-    TypeInfo = spectra_module_types:get(Module, Config),
+decode(Format, ModuleOrTypeinfo, TypeOrRef, Data, Options) ->
+    Config =
+        case decode_config(get_config(), Options) of
+            {ok, DecodeConfig} ->
+                DecodeConfig;
+            {error, Cause} ->
+                %% The arity stands in for the arguments, so that Data, which
+                %% can hold personal data, does not end up in logged stack traces.
+                erlang:error(badarg, none, [{error_info, #{module => ?MODULE, cause => Cause}}])
+        end,
     try
+        TypeInfo =
+            case is_atom(ModuleOrTypeinfo) of
+                true -> spectra_module_types:get(ModuleOrTypeinfo, Config);
+                false -> ModuleOrTypeinfo
+            end,
         do_decode(Format, TypeInfo, TypeOrRef, Data, Options, Config)
     after
         maybe_clear_local_cache(Config)
-    end;
-decode(Format, TypeInfo, TypeOrRef, Data, Options) ->
-    Config = get_config(),
-    try
-        do_decode(Format, TypeInfo, TypeOrRef, Data, Options, Config)
-    after
-        maybe_clear_local_cache(Config)
+    end.
+
+-spec decode_config(sp_config(), [decode_option()]) ->
+    {ok, sp_config()} | {error, {float_decoding, term()}}.
+decode_config(Config, Options) ->
+    case proplists:get_value(float_decoding, Options) of
+        undefined ->
+            {ok, Config};
+        Value when Value =:= allow_integers; Value =:= strict ->
+            {ok, Config#sp_config{float_decoding = Value}};
+        Value ->
+            {error, {float_decoding, {invalid_option, Value}}}
     end.
 
 -spec do_decode(
@@ -672,7 +711,10 @@ get_config() ->
             application:get_env(spectra, module_types_cache, local)
         ),
         codecs = application:get_env(spectra, codecs, #{}),
-        nil_fields = valid_nil_fields(application:get_env(spectra, nil_fields, omit_or_null))
+        nil_fields = valid_nil_fields(application:get_env(spectra, nil_fields, omit_or_null)),
+        float_decoding = valid_float_decoding(
+            application:get_env(spectra, float_decoding, allow_integers)
+        )
     }.
 
 -spec valid_module_types_cache(term()) -> module_types_cache().
@@ -687,9 +729,14 @@ valid_nil_fields(omit) -> omit;
 valid_nil_fields(null) -> null;
 valid_nil_fields(Value) -> erlang:error({invalid_config, nil_fields, Value}).
 
+-spec valid_float_decoding(term()) -> float_decoding().
+valid_float_decoding(allow_integers) -> allow_integers;
+valid_float_decoding(strict) -> strict;
+valid_float_decoding(Value) -> erlang:error({invalid_config, float_decoding, Value}).
+
 -doc """
-Formats the `badarg` errors raised by `encode/5` for an invalid `nil_fields`
-option. Called by `erl_error` and by Elixir to build the error message.
+Formats the `badarg` errors raised by `encode/5` and `decode/5` for invalid
+options. Called by `erl_error` and by Elixir to build the error message.
 """.
 -spec format_error(Reason :: term(), StackTrace :: erlang:stacktrace()) ->
     #{pos_integer() | general => unicode:chardata()}.
@@ -697,7 +744,7 @@ format_error(badarg, [{_M, _F, _As, Info} | _]) ->
     #{cause := Cause} = proplists:get_value(error_info, Info),
     #{5 => format_cause(Cause)}.
 
--spec format_cause({nil_fields, term()}) -> unicode:chardata().
+-spec format_cause({nil_fields | float_decoding, term()}) -> unicode:chardata().
 format_cause({nil_fields, null_with_omit_setting}) ->
     <<
         "{nil_fields, null} is not allowed when the nil_fields setting is omit, "
@@ -709,7 +756,11 @@ format_cause({nil_fields, omit_with_null_setting}) ->
         "because that schema requires the fields that would be left out"
     >>;
 format_cause({nil_fields, {invalid_option, Value}}) ->
-    io_lib:format("the nil_fields option must be null or omit, got: ~tp", [Value]).
+    io_lib:format("the nil_fields option must be null or omit, got: ~tp", [Value]);
+format_cause({float_decoding, {invalid_option, Value}}) ->
+    io_lib:format(
+        "the float_decoding option must be allow_integers or strict, got: ~tp", [Value]
+    ).
 
 -spec maybe_clear_local_cache(sp_config()) -> ok.
 maybe_clear_local_cache(#sp_config{module_types_cache = local}) ->

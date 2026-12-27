@@ -7,8 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-- Decoding JSON for `float()` now accepts whole-number JSON values (such as `1`, `0`, `-42`) and converts them with `float/1`, matching the generated JSON Schema (`{"type": "number", "format": "float"}`). Integers outside IEEE-754 float range still return a `type_mismatch` error, and encoding `float()` still requires an Erlang float.
+### Added
+- `float_decoding` application setting (`{spectra, [{float_decoding, allow_integers | strict}]}`, default `allow_integers`) and matching per-call `spectra:decode/5` option `{float_decoding, allow_integers | strict}`. Under `allow_integers`, decoding JSON for `float()` accepts whole-number JSON values (such as `1`, `0`, `-42`) and converts them with `float/1`, matching the generated JSON Schema (`{"type": "number", "format": "float"}`). Integers outside IEEE-754 float range still return a `type_mismatch` error, and encoding `float()` still requires an Erlang float. Set `strict` (globally or per call) to keep the previous behavior where whole-number JSON values are rejected for `float()`. An unknown application setting raises `{invalid_config, float_decoding, Value}`, and an unknown per-call option raises `badarg` (`ArgumentError` in Elixir) without including `Data` in the stack frame.
 
 ## [0.17.2] - 2026-12-07
 
