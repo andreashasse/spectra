@@ -59,6 +59,19 @@
 }).
 -type active_user() :: #user{}.
 
+-type narrowed_user() :: #user{id :: 1..100, status :: active | inactive}.
+
+-type active_only_user() :: #user{status :: active}.
+
+-spectra(#{
+    title => <<"Strictly Active User">>,
+    examples => [{user, 99, <<"Charlie">>, active}]
+}).
+-type strictly_active_user() :: #user{status :: active}.
+
+-record(untyped_contact, {email}).
+-type documented_contact() :: #untyped_contact{email :: email()}.
+
 validate_with_python(Schema) ->
     json_schema_validator_helper:validate_or_skip(Schema).
 
@@ -267,4 +280,88 @@ record_sp_rec_ref_direct_test() ->
         Schema
     ),
 
+    validate_with_python(Schema).
+
+record_ref_compatible_narrowing_keeps_base_doc_test() ->
+    SchemaJson = spectra:schema(json_schema, ?MODULE, {type, narrowed_user, 0}),
+    Schema = json:decode(iolist_to_binary(SchemaJson)),
+    ?assertEqual(
+        #{
+            <<"$schema">> => <<"https://json-schema.org/draft/2020-12/schema">>,
+            <<"type">> => <<"object">>,
+            <<"title">> => <<"User Record">>,
+            <<"description">> => <<"A user in the system">>,
+            <<"properties">> => #{
+                <<"id">> => #{
+                    <<"type">> => <<"integer">>, <<"minimum">> => 1, <<"maximum">> => 100
+                },
+                <<"name">> => #{<<"type">> => <<"string">>},
+                <<"status">> => #{
+                    <<"type">> => <<"string">>,
+                    <<"enum">> => [<<"active">>, <<"inactive">>]
+                }
+            },
+            <<"required">> => [<<"id">>, <<"name">>, <<"status">>],
+            <<"examples">> => [
+                #{<<"id">> => 1, <<"name">> => <<"Alice">>, <<"status">> => <<"active">>},
+                #{<<"id">> => 42, <<"name">> => <<"Bob">>, <<"status">> => <<"inactive">>}
+            ]
+        },
+        Schema
+    ),
+    validate_with_python(Schema).
+
+record_ref_narrowing_rejects_invalid_base_examples_test() ->
+    ?assertError(
+        {invalid_example, _, _, _},
+        spectra:schema(json_schema, ?MODULE, {type, active_only_user, 0}, [pre_encoded])
+    ).
+
+record_ref_narrowing_with_own_examples_succeeds_test() ->
+    SchemaJson = spectra:schema(json_schema, ?MODULE, {type, strictly_active_user, 0}),
+    Schema = json:decode(iolist_to_binary(SchemaJson)),
+    ?assertEqual(
+        #{
+            <<"$schema">> => <<"https://json-schema.org/draft/2020-12/schema">>,
+            <<"type">> => <<"object">>,
+            <<"title">> => <<"Strictly Active User">>,
+            <<"description">> => <<"A user in the system">>,
+            <<"properties">> => #{
+                <<"id">> => #{
+                    <<"type">> => <<"integer">>,
+                    <<"minimum">> => 1,
+                    <<"title">> => <<"User ID">>,
+                    <<"description">> => <<"Unique identifier for users in the system">>,
+                    <<"examples">> => [1, 2, 100, 42]
+                },
+                <<"name">> => #{<<"type">> => <<"string">>},
+                <<"status">> => #{<<"enum">> => [<<"active">>]}
+            },
+            <<"required">> => [<<"id">>, <<"name">>, <<"status">>],
+            <<"examples">> => [
+                #{<<"id">> => 99, <<"name">> => <<"Charlie">>, <<"status">> => <<"active">>}
+            ]
+        },
+        Schema
+    ),
+    validate_with_python(Schema).
+
+record_ref_override_with_documented_field_type_test() ->
+    SchemaJson = spectra:schema(json_schema, ?MODULE, {type, documented_contact, 0}),
+    Schema = json:decode(iolist_to_binary(SchemaJson)),
+    ?assertEqual(
+        #{
+            <<"$schema">> => <<"https://json-schema.org/draft/2020-12/schema">>,
+            <<"type">> => <<"object">>,
+            <<"properties">> => #{
+                <<"email">> => #{
+                    <<"type">> => <<"string">>,
+                    <<"title">> => <<"Email Address">>,
+                    <<"description">> => <<"User's email address in standard format">>
+                }
+            },
+            <<"required">> => [<<"email">>]
+        },
+        Schema
+    ),
     validate_with_python(Schema).

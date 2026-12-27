@@ -125,20 +125,27 @@ do_to_schema(
         Schema ->
             Schema
     end;
-do_to_schema(TypeInfo, #sp_rec_ref{record_name = N} = RecordRef, Config) ->
+do_to_schema(
+    TypeInfo,
+    #sp_rec_ref{record_name = N, field_types = FieldTypes} = RecordRef,
+    Config
+) ->
     TypeRef = {record, N},
     Module = spectra_type_info:get_module(TypeInfo),
     case
         spectra_codec:try_codec_schema(json_schema, TypeInfo, Module, TypeRef, RecordRef, Config)
     of
         continue ->
-            RecordType0 = spectra_type_info:get_record(TypeInfo, N),
+            #sp_rec{fields = Fields} = RecordType0 = spectra_type_info:get_record(TypeInfo, N),
+            RecordType1 = RecordType0#sp_rec{
+                fields = spectra_util:record_replace_vars(Fields, FieldTypes)
+            },
             #sp_rec{} =
                 RecordType = spectra_abstract_code:apply_ref_meta(
-                    RecordType0, RecordRef#sp_rec_ref.meta
+                    RecordType1, RecordRef#sp_rec_ref.meta
                 ),
             Schema = record_to_schema_internal(TypeInfo, RecordType, Config),
-            merge_type_doc_into_schema(TypeInfo, RecordType, Schema, Config);
+            merge_base_record_doc_into_schema(TypeInfo, RecordType, RecordRef, Schema, Config);
         Schema ->
             Schema
     end;
@@ -701,6 +708,34 @@ merge_type_doc_into_schema(TypeInfo, Type, Schema, Config) ->
             maps:merge(Schema, normalize_doc_for_json_schema(TypeInfo, Type, Doc, Config));
         error ->
             Schema
+    end.
+
+-spec merge_base_record_doc_into_schema(
+    spectra:type_info(),
+    #sp_rec{},
+    #sp_rec_ref{},
+    json_schema_object(),
+    spectra:sp_config()
+) ->
+    json_schema_object().
+merge_base_record_doc_into_schema(TypeInfo, RecordType, RecordRef, Schema, Config) ->
+    case get_inline_doc(RecordType) of
+        {ok, BaseDoc} ->
+            Doc =
+                case has_doc_examples(RecordRef) of
+                    true -> maps:without([examples, examples_function], BaseDoc);
+                    false -> BaseDoc
+                end,
+            maps:merge(Schema, normalize_doc_for_json_schema(TypeInfo, RecordType, Doc, Config));
+        error ->
+            Schema
+    end.
+
+-spec has_doc_examples(spectra:sp_type()) -> boolean().
+has_doc_examples(Type) ->
+    case get_inline_doc(Type) of
+        {ok, Doc} -> is_map_key(examples, Doc) orelse is_map_key(examples_function, Doc);
+        error -> false
     end.
 
 -spec normalize_doc_for_json_schema(

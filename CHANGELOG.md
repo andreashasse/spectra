@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- JSON Schema and OpenAPI schema generation now apply record field type overrides written in record type aliases (such as `-type user() :: #user{name :: binary(), age :: non_neg_integer()}.` or narrowing a typed record field like `#person{age :: non_neg_integer()}`). Previously, `#sp_rec_ref{}` ignored its `field_types` and emitted the base record's field types (e.g. `{}` for untyped fields, or without narrowed constraints). Overridden field types also update `required`/nullability, preserve `field_aliases` and `only`, and validate inherited base-record `examples` against the overridden types unless the alias defines its own `examples` or `examples_function`.
+
 ## [0.17.2] - 2026-12-07
 
 ### Added
