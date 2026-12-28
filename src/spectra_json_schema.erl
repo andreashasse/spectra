@@ -125,7 +125,9 @@ do_to_schema(
         Schema ->
             Schema
     end;
-do_to_schema(TypeInfo, #sp_rec_ref{record_name = N} = RecordRef, Config) ->
+do_to_schema(
+    TypeInfo, #sp_rec_ref{record_name = N, field_types = FieldTypes} = RecordRef, Config
+) ->
     TypeRef = {record, N},
     Module = spectra_type_info:get_module(TypeInfo),
     case
@@ -133,9 +135,12 @@ do_to_schema(TypeInfo, #sp_rec_ref{record_name = N} = RecordRef, Config) ->
     of
         continue ->
             RecordType0 = spectra_type_info:get_record(TypeInfo, N),
+            RecordType1 = RecordType0#sp_rec{
+                fields = spectra_util:record_replace_vars(RecordType0#sp_rec.fields, FieldTypes)
+            },
             #sp_rec{} =
                 RecordType = spectra_abstract_code:apply_ref_meta(
-                    RecordType0, RecordRef#sp_rec_ref.meta
+                    RecordType1, RecordRef#sp_rec_ref.meta
                 ),
             Schema = record_to_schema_internal(TypeInfo, RecordType, Config),
             merge_type_doc_into_schema(TypeInfo, RecordType, Schema, Config);
