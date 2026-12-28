@@ -259,15 +259,13 @@ do_decode(Format, TypeInfo, {type, _, _} = TypeRef, Data, Options, Config) ->
 do_decode(Format, TypeInfo, {record, _} = TypeRef, Data, Options, Config) ->
     SpType = resolve_type_ref(TypeInfo, TypeRef),
     maybe_codec_decode(Format, TypeInfo, TypeRef, SpType, Data, Options, Config);
-do_decode(Format, TypeInfo, SpType, Data, Options, Config) when is_record(TypeInfo, type_info) ->
+do_decode(Format, TypeInfo, SpType, Data, Options, Config) ->
     case type_ref_from_meta(SpType) of
         {ok, TypeRef} ->
             maybe_codec_decode(Format, TypeInfo, TypeRef, SpType, Data, Options, Config);
         error ->
             default_decode(Format, TypeInfo, SpType, Data, Options, Config)
-    end;
-do_decode(Format, TypeInfo, SpType, Data, Options, Config) ->
-    default_decode(Format, TypeInfo, SpType, Data, Options, Config).
+    end.
 
 -spec default_decode(
     Format :: atom(),
@@ -429,15 +427,13 @@ do_encode(Format, TypeInfo, {type, _, _} = TypeRef, Data, Options, Config) ->
 do_encode(Format, TypeInfo, {record, _} = TypeRef, Data, Options, Config) ->
     SpType = resolve_type_ref(TypeInfo, TypeRef),
     maybe_codec_encode(Format, TypeInfo, TypeRef, SpType, Data, Options, Config);
-do_encode(Format, TypeInfo, SpType, Data, Options, Config) when is_record(TypeInfo, type_info) ->
+do_encode(Format, TypeInfo, SpType, Data, Options, Config) ->
     case type_ref_from_meta(SpType) of
         {ok, TypeRef} ->
             maybe_codec_encode(Format, TypeInfo, TypeRef, SpType, Data, Options, Config);
         error ->
             default_encode(Format, TypeInfo, SpType, Data, Options, Config)
-    end;
-do_encode(Format, TypeInfo, SpType, Data, Options, Config) ->
-    default_encode(Format, TypeInfo, SpType, Data, Options, Config).
+    end.
 
 -spec default_encode(
     Format :: atom(),

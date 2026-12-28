@@ -6,8 +6,6 @@ elixir = "1.18.4"
 # 3.28.0 is the first rebar3 that the current rebar3_hex plugin works with;
 # 3.27.0 crashes in `rebar3 hex ...` with `undef rebar_hex_auth:client_id/0`.
 rebar = "3.28.0"
-# ELP's eqwalizer crashes on JDK 27; use an LTS.
-java = "temurin-21"
 
 # Tasks replace the old Makefile: `mise run <task>`, `mise tasks` lists them.
 
@@ -30,7 +28,7 @@ run = "rebar3 hank"
 [tasks.lint]
 description = "Lint with ELP; any output is a failure"
 run = '''
-output=$(elp lint --rebar --read-config) || exit 1
+output=$(elp lint --rebar) || exit 1
 echo "$output"
 if [ -n "$output" ]; then
   exit 1

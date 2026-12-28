@@ -33,8 +33,21 @@ include_tests = false
 [linters.W0056]
 include_tests = false
 
-# The ELP release from 2026-10-14 reports W0083 for a header in the
-# hex_core rebar3 plugin under _build. spectra's own headers define no
-# types, so this only silences third-party code.
+[linters.W0088]
+include_tests = false
+
+[linters.W0098]
+include_tests = false
+
+# Spectra is a library whose exported types (e.g. openapi_spec/0, openapi_webhooks/0)
+# are part of its public API, and test fixtures export types for runtime extraction.
+[linters.W0092]
+enabled = false
+
+# Reported for third-party rebar3 plugin headers under _build/default/plugins/
+# (hex_core, rebar3_hex). Spectra's own headers define no types.
 [linters.W0083]
+enabled = false
+
+[linters.W0093]
 enabled = false
