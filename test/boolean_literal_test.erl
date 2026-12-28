@@ -118,6 +118,6 @@ encode_json(Type, Data) ->
     iolist_to_binary(IoData).
 
 validate_against_schema(Type, JsonBin) ->
-    Schema = spectra:schema(json_schema, ?MODULE, {type, Type, 0}, [pre_encoded]),
+    #{} = Schema = spectra:schema(json_schema, ?MODULE, {type, Type, 0}, [pre_encoded]),
     JesseSchema = json:decode(iolist_to_binary(json:encode(maps:remove('$schema', Schema)))),
     jesse:validate_with_schema(JesseSchema, json:decode(JsonBin)).
