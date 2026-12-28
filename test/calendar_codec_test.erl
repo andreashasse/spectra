@@ -3,6 +3,7 @@
 -compile(nowarn_missing_spec).
 
 -include_lib("eunit/include/eunit.hrl").
+-include("../include/spectra.hrl").
 
 datetime_codec_test_() ->
     {foreach,
@@ -22,7 +23,9 @@ datetime_codec_test_() ->
             fun(_) -> fun datetime_decode_invalid_month/0 end,
             fun(_) -> fun datetime_decode_invalid_time/0 end,
             fun(_) -> fun datetime_schema/0 end,
-            fun(_) -> fun datetime_roundtrip/0 end
+            fun(_) -> fun datetime_roundtrip/0 end,
+            fun(_) -> fun datetime_wire_roundtrip/0 end,
+            fun(_) -> fun datetime_top_level_json/0 end
         ]}.
 
 date_codec_test_() ->
@@ -40,7 +43,9 @@ date_codec_test_() ->
             fun(_) -> fun date_decode_non_digit_bytes/0 end,
             fun(_) -> fun date_decode_invalid_month/0 end,
             fun(_) -> fun date_schema/0 end,
-            fun(_) -> fun date_roundtrip/0 end
+            fun(_) -> fun date_roundtrip/0 end,
+            fun(_) -> fun date_wire_roundtrip/0 end,
+            fun(_) -> fun date_top_level_json/0 end
         ]}.
 
 %% -----------------------------------------------------------------------
@@ -177,6 +182,29 @@ datetime_roundtrip() ->
         spectra:decode(json, calendar_codec_module, {type, event, 0}, Encoded, [pre_decoded])
     ).
 
+datetime_wire_roundtrip() ->
+    DT = {{2024, 6, 1}, {18, 0, 0}},
+    Event = #{title => <<"Summer party">>, at => DT},
+    {ok, Encoded} = spectra:encode(json, calendar_codec_module, {type, event, 0}, Event),
+    ?assertEqual(
+        {ok, Event},
+        spectra:decode(json, calendar_codec_module, {type, event, 0}, iolist_to_binary(Encoded))
+    ).
+
+datetime_top_level_json() ->
+    DT = {{2024, 1, 15}, {10, 30, 0}},
+    {ok, Encoded} = spectra:encode(json, calendar, {type, datetime, 0}, DT),
+    JsonBin = iolist_to_binary(Encoded),
+    ?assertEqual(<<"\"2024-01-15T10:30:00Z\"">>, JsonBin),
+    ?assertEqual(
+        {ok, DT},
+        spectra:decode(json, calendar, {type, datetime, 0}, JsonBin)
+    ),
+    ?assertMatch(
+        {error, [#sp_error{location = [], type = decode_error}]},
+        spectra:decode(json, calendar, {type, datetime, 0}, <<"2024-01-15T10:30:00Z">>)
+    ).
+
 %% -----------------------------------------------------------------------
 %% calendar:date()
 %% -----------------------------------------------------------------------
@@ -275,4 +303,29 @@ date_roundtrip() ->
         spectra:decode(
             json, calendar_codec_module, {type, appointment, 0}, Encoded, [pre_decoded]
         )
+    ).
+
+date_wire_roundtrip() ->
+    Date = {2024, 12, 25},
+    Appt = #{title => <<"Christmas">>, on => Date},
+    {ok, Encoded} = spectra:encode(json, calendar_codec_module, {type, appointment, 0}, Appt),
+    ?assertEqual(
+        {ok, Appt},
+        spectra:decode(
+            json, calendar_codec_module, {type, appointment, 0}, iolist_to_binary(Encoded)
+        )
+    ).
+
+date_top_level_json() ->
+    Date = {2024, 3, 20},
+    {ok, Encoded} = spectra:encode(json, calendar, {type, date, 0}, Date),
+    JsonBin = iolist_to_binary(Encoded),
+    ?assertEqual(<<"\"2024-03-20\"">>, JsonBin),
+    ?assertEqual(
+        {ok, Date},
+        spectra:decode(json, calendar, {type, date, 0}, JsonBin)
+    ),
+    ?assertMatch(
+        {error, [#sp_error{location = [], type = decode_error}]},
+        spectra:decode(json, calendar, {type, date, 0}, <<"2024-03-20">>)
     ).
