@@ -23,6 +23,9 @@
 -type tuple_key_map_exact() :: #{{atom(), integer()} := binary()}.
 -type float_key_map_assoc() :: #{float() => integer()}.
 -type float_key_map_exact() :: #{float() := integer()}.
+-type bool_literal_key_map() :: #{true | false => binary()}.
+-type nil_literal_key_map() :: #{nil | ok => binary()}.
+-type undefined_literal_key_map() :: #{undefined | ok => binary()}.
 
 %% Typed map fields whose key is a remote type
 -type local_remote_key_map() :: #{other:label() => binary()}.
@@ -149,6 +152,24 @@ schema_float_key_map_exact_test() ->
     ?assertError(
         {type_not_supported, _},
         spectra:schema(json_schema, ?MODULE, {type, float_key_map_exact, 0}, [pre_encoded])
+    ).
+
+schema_bool_literal_key_map_test() ->
+    ?assertError(
+        {type_not_supported, _},
+        spectra:schema(json_schema, ?MODULE, {type, bool_literal_key_map, 0}, [pre_encoded])
+    ).
+
+schema_nil_literal_key_map_test() ->
+    ?assertError(
+        {type_not_supported, _},
+        spectra:schema(json_schema, ?MODULE, {type, nil_literal_key_map, 0}, [pre_encoded])
+    ).
+
+schema_undefined_literal_key_map_test() ->
+    ?assertError(
+        {type_not_supported, _},
+        spectra:schema(json_schema, ?MODULE, {type, undefined_literal_key_map, 0}, [pre_encoded])
     ).
 
 %%====================================================================

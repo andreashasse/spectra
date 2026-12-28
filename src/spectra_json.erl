@@ -139,14 +139,14 @@ to_json(_TypeInfo, #sp_literal{value = Value}, Value, _Config) when
     Value =:= nil orelse Value =:= undefined
 ->
     {ok, null};
+to_json(_TypeInfo, #sp_literal{value = Value}, Value, _Config) when
+    is_boolean(Value) orelse is_integer(Value) orelse Value =:= []
+->
+    {ok, Value};
 to_json(_TypeInfo, #sp_literal{value = Value, binary_value = BinaryValue}, Value, _Config) when
     is_atom(Value)
 ->
     {ok, BinaryValue};
-to_json(_TypeInfo, #sp_literal{value = Value}, Value, _Config) when
-    is_integer(Value) orelse Value =:= []
-->
-    {ok, Value};
 to_json(TypeInfo, #sp_union{} = Type, Data, Config) ->
     union(fun to_json/4, TypeInfo, Type, Data, Config);
 to_json(TypeInfo, #sp_nonempty_list{} = Type, Data, Config) ->
@@ -713,18 +713,20 @@ do_from_json(_TypeInfo, Type, Value, _Config) ->
 -spec try_convert_to_literal(
     Type :: #sp_literal{},
     Value :: dynamic()
-) -> {ok, integer() | atom() | []} | false.
-try_convert_to_literal(
-    #sp_literal{value = []}, _Value
-) ->
-    false;
+) -> {ok, atom()} | false.
 try_convert_to_literal(
     #sp_literal{value = LiteralValue}, null
 ) when LiteralValue =:= nil orelse LiteralValue =:= undefined ->
     {ok, LiteralValue};
 try_convert_to_literal(
     #sp_literal{value = LiteralValue, binary_value = BinaryLiteralValue}, Value
-) when Value =:= BinaryLiteralValue ->
+) when
+    is_atom(LiteralValue),
+    not is_boolean(LiteralValue),
+    LiteralValue =/= nil,
+    LiteralValue =/= undefined,
+    Value =:= BinaryLiteralValue
+->
     {ok, LiteralValue};
 try_convert_to_literal(#sp_literal{}, _Value) ->
     false.
