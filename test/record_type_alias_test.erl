@@ -179,3 +179,17 @@ from_json_address_alias_test() ->
         {ok, #address{street = "Main St", city = "Boston"}},
         json_decode(address_alias, Json)
     ).
+
+schema_person_new_age_test() ->
+    Schema = spectra:schema(json_schema, ?MODULE, person_new_age, [pre_encoded]),
+    ?assertMatch(
+        #{
+            type := <<"object">>,
+            properties := #{
+                <<"name">> := #{type := <<"string">>},
+                <<"age">> := #{type := <<"integer">>, minimum := 0}
+            },
+            required := [<<"name">>, <<"age">>]
+        },
+        Schema
+    ).
