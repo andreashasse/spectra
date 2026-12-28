@@ -255,36 +255,46 @@ do_decode(Format, TypeInfo, RefAtom, Data, Options, Config) when is_atom(RefAtom
     do_decode(Format, TypeInfo, TypeRef, Data, Options, Config);
 do_decode(Format, TypeInfo, {type, _, _} = TypeRef, Data, Options, Config) ->
     SpType = resolve_type_ref(TypeInfo, TypeRef),
-    maybe_codec_decode(Format, TypeInfo, TypeRef, SpType, Data, Options, Config);
+    decode_with_codec(Format, TypeInfo, {ok, TypeRef}, SpType, Data, Options, Config);
 do_decode(Format, TypeInfo, {record, _} = TypeRef, Data, Options, Config) ->
     SpType = resolve_type_ref(TypeInfo, TypeRef),
-    maybe_codec_decode(Format, TypeInfo, TypeRef, SpType, Data, Options, Config);
+    decode_with_codec(Format, TypeInfo, {ok, TypeRef}, SpType, Data, Options, Config);
 do_decode(Format, TypeInfo, SpType, Data, Options, Config) ->
-    case type_ref_from_meta(SpType) of
-        {ok, TypeRef} ->
-            maybe_codec_decode(Format, TypeInfo, TypeRef, SpType, Data, Options, Config);
-        error ->
-            default_decode(Format, TypeInfo, SpType, Data, Options, Config)
-    end.
+    decode_with_codec(Format, TypeInfo, type_ref_from_meta(SpType), SpType, Data, Options, Config).
 
--spec default_decode(
+-spec decode_with_codec(
     Format :: atom(),
     TypeInfo :: type_info(),
-    Type :: sp_type(),
+    MaybeTypeRef :: {ok, sp_type_reference()} | error,
+    SpType :: sp_type(),
     Data :: dynamic(),
     Options :: [decode_option()],
     Config :: sp_config()
 ) ->
     {ok, dynamic()} | {error, [error()]}.
-default_decode(json, Typeinfo, Type, Data, Options, Config) ->
+decode_with_codec(Format, TypeInfo, MaybeTypeRef, SpType, Data, Options, Config) ->
+    case prepare_decode_input(Format, Data, Options) of
+        {ok, PreparedData} ->
+            case MaybeTypeRef of
+                {ok, TypeRef} ->
+                    maybe_codec_decode(Format, TypeInfo, TypeRef, SpType, PreparedData, Config);
+                error ->
+                    default_decode(Format, TypeInfo, SpType, PreparedData, Config)
+            end;
+        {error, _} = Err ->
+            Err
+    end.
+
+-spec prepare_decode_input(
+    Format :: atom(),
+    Data :: dynamic(),
+    Options :: [decode_option()]
+) ->
+    {ok, dynamic()} | {error, [error()]}.
+prepare_decode_input(json, Data, Options) ->
     case proplists:get_value(pre_decoded, Options, false) of
         false when is_binary(Data) ->
-            case json_decode(Data) of
-                {ok, DecodedJson} ->
-                    spectra_json:from_json(Typeinfo, Type, DecodedJson, Config);
-                {error, _} = Err ->
-                    Err
-            end;
+            json_decode(Data);
         false ->
             {error, [
                 #sp_error{
@@ -297,13 +307,26 @@ default_decode(json, Typeinfo, Type, Data, Options, Config) ->
                 }
             ]};
         true ->
-            spectra_json:from_json(Typeinfo, Type, Data, Config)
+            {ok, Data}
     end;
-default_decode(binary_string, Typeinfo, TypeOrRef, Binary, _Options, Config) when
+prepare_decode_input(_Format, Data, _Options) ->
+    {ok, Data}.
+
+-spec default_decode(
+    Format :: atom(),
+    TypeInfo :: type_info(),
+    Type :: sp_type(),
+    Data :: dynamic(),
+    Config :: sp_config()
+) ->
+    {ok, dynamic()} | {error, [error()]}.
+default_decode(json, Typeinfo, Type, Data, Config) ->
+    spectra_json:from_json(Typeinfo, Type, Data, Config);
+default_decode(binary_string, Typeinfo, TypeOrRef, Binary, Config) when
     is_binary(Binary)
 ->
     spectra_binary_string:from_binary_string(Typeinfo, TypeOrRef, Binary, #{}, Config);
-default_decode(string, Typeinfo, TypeOrRef, String, _Options, Config) when is_list(String) ->
+default_decode(string, Typeinfo, TypeOrRef, String, Config) when is_list(String) ->
     spectra_string:from_string(Typeinfo, TypeOrRef, String, Config).
 
 -doc """
@@ -423,40 +446,60 @@ do_encode(Format, TypeInfo, TypeAtom, Data, Options, Config) when is_atom(TypeAt
     do_encode(Format, TypeInfo, TypeRef, Data, Options, Config);
 do_encode(Format, TypeInfo, {type, _, _} = TypeRef, Data, Options, Config) ->
     SpType = resolve_type_ref(TypeInfo, TypeRef),
-    maybe_codec_encode(Format, TypeInfo, TypeRef, SpType, Data, Options, Config);
+    encode_with_codec(Format, TypeInfo, {ok, TypeRef}, SpType, Data, Options, Config);
 do_encode(Format, TypeInfo, {record, _} = TypeRef, Data, Options, Config) ->
     SpType = resolve_type_ref(TypeInfo, TypeRef),
-    maybe_codec_encode(Format, TypeInfo, TypeRef, SpType, Data, Options, Config);
+    encode_with_codec(Format, TypeInfo, {ok, TypeRef}, SpType, Data, Options, Config);
 do_encode(Format, TypeInfo, SpType, Data, Options, Config) ->
-    case type_ref_from_meta(SpType) of
-        {ok, TypeRef} ->
-            maybe_codec_encode(Format, TypeInfo, TypeRef, SpType, Data, Options, Config);
-        error ->
-            default_encode(Format, TypeInfo, SpType, Data, Options, Config)
-    end.
+    encode_with_codec(Format, TypeInfo, type_ref_from_meta(SpType), SpType, Data, Options, Config).
 
--spec default_encode(
+-spec encode_with_codec(
     Format :: atom(),
     TypeInfo :: type_info(),
+    MaybeTypeRef :: {ok, sp_type_reference()} | error,
     SpType :: sp_type(),
     Data :: dynamic(),
     Options :: [encode_option()],
     Config :: sp_config()
 ) ->
     {ok, dynamic()} | {error, [error()]}.
-default_encode(json, Typeinfo, TypeOrRef, Data, Options, Config) ->
-    case spectra_json:to_json(Typeinfo, TypeOrRef, Data, Config) of
-        {ok, Json} ->
-            case proplists:get_value(pre_encoded, Options, false) of
-                false -> {ok, json:encode(Json)};
-                true -> {ok, Json}
-            end;
-        {error, _} = Err ->
-            Err
+encode_with_codec(Format, TypeInfo, MaybeTypeRef, SpType, Data, Options, Config) ->
+    Result =
+        case MaybeTypeRef of
+            {ok, TypeRef} ->
+                maybe_codec_encode(Format, TypeInfo, TypeRef, SpType, Data, Config);
+            error ->
+                default_encode(Format, TypeInfo, SpType, Data, Config)
+        end,
+    finalize_encode(Format, Result, Options).
+
+-spec finalize_encode(
+    Format :: atom(),
+    Result :: {ok, dynamic()} | {error, [error()]},
+    Options :: [encode_option()]
+) ->
+    {ok, dynamic()} | {error, [error()]}.
+finalize_encode(json, {ok, Json}, Options) ->
+    case proplists:get_value(pre_encoded, Options, false) of
+        false -> {ok, json:encode(Json)};
+        true -> {ok, Json}
     end;
-default_encode(binary_string, Typeinfo, TypeOrRef, Data, _Options, Config) ->
+finalize_encode(_Format, Result, _Options) ->
+    Result.
+
+-spec default_encode(
+    Format :: atom(),
+    TypeInfo :: type_info(),
+    SpType :: sp_type(),
+    Data :: dynamic(),
+    Config :: sp_config()
+) ->
+    {ok, dynamic()} | {error, [error()]}.
+default_encode(json, Typeinfo, TypeOrRef, Data, Config) ->
+    spectra_json:to_json(Typeinfo, TypeOrRef, Data, Config);
+default_encode(binary_string, Typeinfo, TypeOrRef, Data, Config) ->
     spectra_binary_string:to_binary_string(Typeinfo, TypeOrRef, Data, #{}, Config);
-default_encode(string, Typeinfo, TypeOrRef, Data, _Options, Config) ->
+default_encode(string, Typeinfo, TypeOrRef, Data, Config) ->
     spectra_string:to_string(Typeinfo, TypeOrRef, Data, Config).
 
 -doc """
@@ -571,10 +614,9 @@ finalize_schema(Format, _SchemaMap, _Options) ->
     TypeRef :: sp_type_reference(),
     SpType :: sp_type(),
     Data :: dynamic(),
-    Options :: [decode_option()],
     Config :: sp_config()
 ) -> {ok, dynamic()} | {error, [error()]}.
-maybe_codec_decode(Format, TypeInfo, TypeRef, SpType, Data, Options, Config) ->
+maybe_codec_decode(Format, TypeInfo, TypeRef, SpType, Data, Config) ->
     Module = spectra_type_info:get_module(TypeInfo),
     case
         spectra_codec:try_codec_decode(
@@ -587,7 +629,7 @@ maybe_codec_decode(Format, TypeInfo, TypeRef, SpType, Data, Options, Config) ->
             Config
         )
     of
-        continue -> default_decode(Format, TypeInfo, SpType, Data, Options, Config);
+        continue -> default_decode(Format, TypeInfo, SpType, Data, Config);
         Result -> Result
     end.
 
@@ -597,10 +639,9 @@ maybe_codec_decode(Format, TypeInfo, TypeRef, SpType, Data, Options, Config) ->
     TypeRef :: sp_type_reference(),
     SpType :: sp_type(),
     Data :: dynamic(),
-    Options :: [encode_option()],
     Config :: sp_config()
 ) -> {ok, dynamic()} | {error, [error()]}.
-maybe_codec_encode(Format, TypeInfo, TypeRef, SpType, Data, Options, Config) ->
+maybe_codec_encode(Format, TypeInfo, TypeRef, SpType, Data, Config) ->
     Module = spectra_type_info:get_module(TypeInfo),
     case
         spectra_codec:try_codec_encode(
@@ -613,7 +654,7 @@ maybe_codec_encode(Format, TypeInfo, TypeRef, SpType, Data, Options, Config) ->
             Config
         )
     of
-        continue -> default_encode(Format, TypeInfo, SpType, Data, Options, Config);
+        continue -> default_encode(Format, TypeInfo, SpType, Data, Config);
         Result -> Result
     end.
 
