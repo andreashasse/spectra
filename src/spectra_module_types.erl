@@ -2,13 +2,14 @@
 
 -include("../include/spectra_internal.hrl").
 
--export([get/2, clear/1, clear_local/0]).
+-export([get/2, clear/1, clear_local/0, with_local_cache/2]).
 
 %% Meant to be used when doing manual testing.
 -ignore_xref([clear/1, clear_local/0]).
 
 -define(TYPE_INFO_FUNCTION, '__spectra_type_info__').
 -define(LOCAL_CACHE_KEY, {?MODULE, local_cache}).
+-define(LOCAL_CACHE_ACTIVE_KEY, {?MODULE, local_cache_active}).
 
 %% API
 
@@ -21,8 +22,8 @@ re-extracting the abstract code.
 
 When the cache mode is `local` the result is cached in the process dictionary
 under a single key `{spectra_module_types, local_cache}` which holds a map of
-`#{module() => type_info()}`. The caller is responsible for clearing the cache
-via `clear_local/0` when the top-level operation completes.
+`#{module() => type_info()}`. Wrap top-level operations in `with_local_cache/2`
+so nested calls reuse the cache and only the outermost call clears it.
 
 When the cache mode is `none` type information is always re-extracted.
 """.
@@ -45,6 +46,31 @@ clear(Module) ->
 clear_local() ->
     erlang:erase(?LOCAL_CACHE_KEY),
     ok.
+
+-doc """
+Executes `Fun` within a local-cache scope when `Config#sp_config.module_types_cache`
+is `local`.
+
+Nested calls reuse the active local cache and leave cleanup to the outermost
+call, so re-entrant `spectra` calls (e.g. from custom codecs or
+`examples_function`) do not wipe the outer call's cache.
+""".
+-spec with_local_cache(Config :: spectra:sp_config(), Fun :: fun(() -> Result)) -> Result.
+with_local_cache(#sp_config{module_types_cache = local}, Fun) ->
+    case erlang:get(?LOCAL_CACHE_ACTIVE_KEY) of
+        true ->
+            Fun();
+        _ ->
+            erlang:put(?LOCAL_CACHE_ACTIVE_KEY, true),
+            try
+                Fun()
+            after
+                erlang:erase(?LOCAL_CACHE_ACTIVE_KEY),
+                clear_local()
+            end
+    end;
+with_local_cache(_Config, Fun) ->
+    Fun().
 
 %% INTERNAL
 

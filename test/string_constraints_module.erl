@@ -72,3 +72,6 @@
 
 -spectra(#{type_parameters => #{min_length => 7, max_length => 7}}).
 -type exact_seven_string() :: string().
+
+-spectra(#{type_parameters => #{min_length => 2, max_length => 5}}).
+-type bounded_local() :: plain_binary().

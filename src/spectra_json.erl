@@ -57,7 +57,9 @@ to_json(
     of
         continue ->
             Type = spectra_type_info:get_type(TypeInfo, TypeName, Arity),
-            TypeWithoutVars0 = spectra_util:apply_args(TypeInfo, Type, Args),
+            TypeWithoutVars0 = spectra_type:propagate_params(
+                UserTypeRef, spectra_util:apply_args(TypeInfo, Type, Args)
+            ),
             TypeWithoutVars = spectra_abstract_code:apply_ref_meta(
                 TypeWithoutVars0, UserTypeRef#sp_user_type_ref.meta
             ),
@@ -189,8 +191,10 @@ prim_type_to_json(#sp_simple_type{type = Type} = T, Value) ->
                 Type =:= string orelse
                 Type =:= nonempty_string
         ->
-            Params = spectra_type:parameters(T),
-            check_string_params(T, Params, NewValue);
+            case spectra_util:validate_string_params(T, NewValue) of
+                ok -> {ok, NewValue};
+                {error, _} = Err -> Err
+            end;
         {true, NewValue} ->
             {ok, NewValue};
         {error, Ctx} ->
@@ -339,7 +343,7 @@ map_literal_field_to_json({TypeInfo, Data, Config}, Type, {FieldsAcc, ConsumedKe
     } = Type,
     case Data of
         #{FieldName := FieldData} ->
-            case spectra_type:is_missing_value(TypeInfo, FieldType, FieldData) of
+            case spectra_type:is_missing_value(TypeInfo, FieldType, FieldData, Config) of
                 true ->
                     {ok,
                         {
@@ -359,15 +363,20 @@ map_literal_field_to_json({TypeInfo, Data, Config}, Type, {FieldsAcc, ConsumedKe
                     end
             end;
         #{} ->
-            Missing = spectra_type:can_be_missing(TypeInfo, FieldType),
-            case {Kind, Missing} of
-                {assoc, _} ->
+            case Kind of
+                assoc ->
                     {ok, {FieldsAcc, ConsumedKeys}};
-                {exact, {true, _}} ->
-                    {ok, {add_missing_field(BinaryFieldName, FieldsAcc, Config), ConsumedKeys}};
-                {exact, false} ->
-                    Remainder = maps:without(ConsumedKeys, Data),
-                    {error, [sp_error:missing_data(Type, Remainder, [FieldName])]}
+                exact ->
+                    case spectra_type:can_be_missing(TypeInfo, FieldType, Config) of
+                        {true, _} ->
+                            {ok, {
+                                add_missing_field(BinaryFieldName, FieldsAcc, Config),
+                                ConsumedKeys
+                            }};
+                        false ->
+                            Remainder = maps:without(ConsumedKeys, Data),
+                            {error, [sp_error:missing_data(Type, Remainder, [FieldName])]}
+                    end
             end
     end.
 
@@ -424,7 +433,7 @@ map_typed_field_to_json_list(TypeInfo, KeyType, ValueType, DataList, Config) ->
     Fun = fun({Key, Value}, {FieldsAcc, RemainingAcc}) ->
         case to_json(TypeInfo, KeyType, Key, Config) of
             {ok, KeyJson} ->
-                case spectra_type:is_missing_value(TypeInfo, ValueType, Value) of
+                case spectra_type:is_missing_value(TypeInfo, ValueType, Value, Config) of
                     true ->
                         {ok, {add_missing_field(KeyJson, FieldsAcc, Config), RemainingAcc}};
                     false ->
@@ -504,7 +513,7 @@ do_record_to_json(TypeInfo, RecFieldTypesWithData, Config) ->
         },
         FieldsAcc
     ) ->
-        case spectra_type:is_missing_value(TypeInfo, FieldType, RecordFieldData) of
+        case spectra_type:is_missing_value(TypeInfo, FieldType, RecordFieldData, Config) of
             true ->
                 {ok, add_missing_field(BinaryFieldName, FieldsAcc, Config)};
             false ->
@@ -577,7 +586,9 @@ do_from_json(
     of
         continue ->
             Type = spectra_type_info:get_type(TypeInfo, TypeName, Arity),
-            TypeWithoutVars0 = spectra_util:apply_args(TypeInfo, Type, Args),
+            TypeWithoutVars0 = spectra_type:propagate_params(
+                UserTypeRef, spectra_util:apply_args(TypeInfo, Type, Args)
+            ),
             TypeWithoutVars = spectra_abstract_code:apply_ref_meta(
                 TypeWithoutVars0, UserTypeRef#sp_user_type_ref.meta
             ),
@@ -652,8 +663,10 @@ do_from_json(_TypeInfo, #sp_simple_type{type = PrimaryType} = Type, Json, _Confi
                 PrimaryType =:= string orelse
                 PrimaryType =:= nonempty_string
         ->
-            Params = spectra_type:parameters(Type),
-            check_string_params(Type, Params, NewValue);
+            case spectra_util:validate_string_params(Type, NewValue) of
+                ok -> {ok, NewValue};
+                {error, _} = Err -> Err
+            end;
         {true, NewValue} ->
             {ok, NewValue};
         {error, Ctx} ->
@@ -873,95 +886,6 @@ do_string_to_json(Json) ->
             false
     end.
 
--spec check_string_params(
-    Type :: #sp_simple_type{},
-    Params :: term(),
-    Value :: dynamic()
-) -> {ok, dynamic()} | {error, [spectra:error()]}.
-check_string_params(_Type, undefined, Value) ->
-    {ok, Value};
-check_string_params(Type, Params, Value) when is_map(Params) ->
-    spectra_util:fold_until_error(
-        fun
-            ({min_length, MinLen}, V) when is_integer(MinLen), MinLen >= 0 ->
-                case codepoint_length(V) of
-                    {ok, Len} when Len >= MinLen ->
-                        {ok, V};
-                    {ok, _Len} ->
-                        {error, [sp_error:type_mismatch(Type, V, #{min_length => MinLen})]};
-                    error ->
-                        {error, [sp_error:type_mismatch(Type, V, #{message => <<"invalid utf8">>})]}
-                end;
-            ({max_length, MaxLen}, V) when is_integer(MaxLen), MaxLen >= 0 ->
-                case codepoint_length(V) of
-                    {ok, Len} when Len =< MaxLen ->
-                        {ok, V};
-                    {ok, _Len} ->
-                        {error, [sp_error:type_mismatch(Type, V, #{max_length => MaxLen})]};
-                    error ->
-                        {error, [sp_error:type_mismatch(Type, V, #{message => <<"invalid utf8">>})]}
-                end;
-            ({pattern, Pat}, V) when is_binary(Pat) ->
-                case to_binary_for_pattern(Type, Pat, V) of
-                    {ok, Bin} ->
-                        try
-                            case re:run(Bin, Pat, [{capture, none}, unicode, ucp]) of
-                                match ->
-                                    {ok, V};
-                                nomatch ->
-                                    {error, [sp_error:type_mismatch(Type, V, #{pattern => Pat})]};
-                                {error, Reason} ->
-                                    erlang:error({invalid_string_pattern, Pat, Reason})
-                            end
-                        catch
-                            error:badarg ->
-                                erlang:error({invalid_string_pattern, Pat, badarg})
-                        end;
-                    {error, _} = Err ->
-                        Err
-                end;
-            ({format, _Format}, V) ->
-                %% format is schema-only metadata; no runtime validation
-                {ok, V};
-            ({Key, Val}, _V) ->
-                erlang:error({invalid_string_constraint, Key, Val})
-        end,
-        Value,
-        maps:to_list(Params)
-    );
-check_string_params(_Type, Params, _Value) when not is_map(Params) ->
-    erlang:error({invalid_string_constraints, Params}).
-
--spec codepoint_length(binary() | string()) -> {ok, non_neg_integer()} | error.
-codepoint_length(Bin) when is_binary(Bin) ->
-    count_utf8_codepoints(Bin, 0);
-codepoint_length(Str) when is_list(Str) ->
-    {ok, length(Str)}.
-
--spec count_utf8_codepoints(binary(), non_neg_integer()) -> {ok, non_neg_integer()} | error.
-count_utf8_codepoints(<<>>, Acc) ->
-    {ok, Acc};
-count_utf8_codepoints(<<_/utf8, Rest/binary>>, Acc) ->
-    count_utf8_codepoints(Rest, Acc + 1);
-count_utf8_codepoints(_Invalid, _Acc) ->
-    error.
-
--spec to_binary_for_pattern(
-    Type :: #sp_simple_type{},
-    Pat :: binary(),
-    Value :: dynamic()
-) -> {ok, binary()} | {error, [spectra:error()]}.
-to_binary_for_pattern(Type, Pat, V) when is_binary(V) ->
-    case unicode:characters_to_binary(V) of
-        Bin when is_binary(Bin) -> {ok, Bin};
-        _ -> {error, [sp_error:type_mismatch(Type, V, #{pattern => Pat})]}
-    end;
-to_binary_for_pattern(Type, Pat, V) when is_list(V) ->
-    case unicode:characters_to_binary(V) of
-        Bin when is_binary(Bin) -> {ok, Bin};
-        _ -> {error, [sp_error:type_mismatch(Type, V, #{pattern => Pat})]}
-    end.
-
 union(Fun, TypeInfo, #sp_union{types = Types} = T, Json, Config) ->
     case do_first(Fun, TypeInfo, Types, Json, Config, []) of
         {error, UnionErrors} ->
@@ -1120,20 +1044,23 @@ map_literal_field_from_json(
                     {error, append_error_location(Errs, FieldName)}
             end;
         #{} ->
-            case {Kind, spectra_type:can_be_missing(TypeInfo, FieldType)} of
-                {assoc, _} ->
+            case Kind of
+                assoc ->
                     {ok, {FieldsAcc, ConsumedKeys}};
-                {exact, {true, MissingValue}} when Defaults =:= undefined ->
-                    {ok, {[{FieldName, MissingValue} | FieldsAcc], ConsumedKeys}};
-                {exact, {true, _}} ->
-                    {ok, {FieldsAcc, ConsumedKeys}};
-                {exact, false} ->
-                    case struct_default_value(Defaults, FieldName) of
-                        {ok, _} ->
+                exact ->
+                    case spectra_type:can_be_missing(TypeInfo, FieldType, Config) of
+                        {true, MissingValue} when Defaults =:= undefined ->
+                            {ok, {[{FieldName, MissingValue} | FieldsAcc], ConsumedKeys}};
+                        {true, _} ->
                             {ok, {FieldsAcc, ConsumedKeys}};
-                        error ->
-                            Remainder = maps:without(ConsumedKeys, Json),
-                            {error, [sp_error:missing_data(Type, Remainder, [FieldName])]}
+                        false ->
+                            case struct_default_value(Defaults, FieldName) of
+                                {ok, _} ->
+                                    {ok, {FieldsAcc, ConsumedKeys}};
+                                error ->
+                                    Remainder = maps:without(ConsumedKeys, Json),
+                                    {error, [sp_error:missing_data(Type, Remainder, [FieldName])]}
+                            end
                     end
             end
     end.
@@ -1289,7 +1216,7 @@ do_record_from_json(
                                 {error, Errs2}
                         end;
                     #{} ->
-                        case spectra_type:can_be_missing(TypeInfo, FieldType) of
+                        case spectra_type:can_be_missing(TypeInfo, FieldType, Config) of
                             {true, MissingValue} ->
                                 {ok, {[MissingValue | FieldsAcc], ConsumedFields}};
                             false ->

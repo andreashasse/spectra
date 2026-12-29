@@ -8,7 +8,8 @@
     map_until_error/2,
     normalize_type_ref/2,
     type_replace_vars/3,
-    record_replace_vars/2
+    record_replace_vars/2,
+    validate_string_params/2
 ]).
 
 -ignore_xref([test_abs_code/1]).
@@ -320,3 +321,104 @@ merge_meta(Type, ExtraMeta) ->
                 Merged0
         end,
     spectra_type:set_meta(Type, Merged).
+
+-spec validate_string_params(
+    Type :: #sp_simple_type{},
+    Value :: binary() | string()
+) -> ok | {error, [spectra:error()]}.
+validate_string_params(Type, Value) ->
+    case spectra_type:parameters(Type) of
+        undefined ->
+            ok;
+        Params when is_map(Params) ->
+            case
+                fold_until_error(
+                    fun(Param, V) -> validate_string_param(Type, Param, V) end,
+                    Value,
+                    maps:to_list(Params)
+                )
+            of
+                {ok, _} -> ok;
+                {error, _} = Err -> Err
+            end;
+        Params ->
+            erlang:error({invalid_string_constraints, Params})
+    end.
+
+-spec validate_string_param(
+    Type :: #sp_simple_type{},
+    Param :: {term(), term()},
+    Value :: binary() | string()
+) -> {ok, binary() | string()} | {error, [spectra:error()]}.
+validate_string_param(Type, {min_length, MinLen}, V) when is_integer(MinLen), MinLen >= 0 ->
+    case codepoint_length(V) of
+        {ok, Len} when Len >= MinLen ->
+            {ok, V};
+        {ok, _Len} ->
+            {error, [sp_error:type_mismatch(Type, V, #{min_length => MinLen})]};
+        error ->
+            {error, [sp_error:type_mismatch(Type, V, #{message => <<"invalid utf8">>})]}
+    end;
+validate_string_param(Type, {max_length, MaxLen}, V) when is_integer(MaxLen), MaxLen >= 0 ->
+    case codepoint_length(V) of
+        {ok, Len} when Len =< MaxLen ->
+            {ok, V};
+        {ok, _Len} ->
+            {error, [sp_error:type_mismatch(Type, V, #{max_length => MaxLen})]};
+        error ->
+            {error, [sp_error:type_mismatch(Type, V, #{message => <<"invalid utf8">>})]}
+    end;
+validate_string_param(Type, {pattern, Pat}, V) when is_binary(Pat) ->
+    case to_binary_for_pattern(Type, Pat, V) of
+        {ok, Bin} ->
+            try
+                case re:run(Bin, Pat, [{capture, none}, unicode, ucp]) of
+                    match ->
+                        {ok, V};
+                    nomatch ->
+                        {error, [sp_error:type_mismatch(Type, V, #{pattern => Pat})]};
+                    {error, Reason} ->
+                        erlang:error({invalid_string_pattern, Pat, Reason})
+                end
+            catch
+                error:badarg ->
+                    erlang:error({invalid_string_pattern, Pat, badarg})
+            end;
+        {error, _} = Err ->
+            Err
+    end;
+validate_string_param(_Type, {format, _Format}, V) ->
+    %% format is schema-only metadata; no runtime validation
+    {ok, V};
+validate_string_param(_Type, {Key, Val}, _V) ->
+    erlang:error({invalid_string_constraint, Key, Val}).
+
+-spec codepoint_length(binary() | string()) -> {ok, non_neg_integer()} | error.
+codepoint_length(Bin) when is_binary(Bin) ->
+    count_utf8_codepoints(Bin, 0);
+codepoint_length(Str) when is_list(Str) ->
+    {ok, length(Str)}.
+
+-spec count_utf8_codepoints(binary(), non_neg_integer()) -> {ok, non_neg_integer()} | error.
+count_utf8_codepoints(<<>>, Acc) ->
+    {ok, Acc};
+count_utf8_codepoints(<<_/utf8, Rest/binary>>, Acc) ->
+    count_utf8_codepoints(Rest, Acc + 1);
+count_utf8_codepoints(_Invalid, _Acc) ->
+    error.
+
+-spec to_binary_for_pattern(
+    Type :: #sp_simple_type{},
+    Pat :: binary(),
+    Value :: dynamic()
+) -> {ok, binary()} | {error, [spectra:error()]}.
+to_binary_for_pattern(Type, Pat, V) when is_binary(V) ->
+    case unicode:characters_to_binary(V) of
+        Bin when is_binary(Bin) -> {ok, Bin};
+        _ -> {error, [sp_error:type_mismatch(Type, V, #{pattern => Pat})]}
+    end;
+to_binary_for_pattern(Type, Pat, V) when is_list(V) ->
+    case unicode:characters_to_binary(V) of
+        Bin when is_binary(Bin) -> {ok, Bin};
+        _ -> {error, [sp_error:type_mismatch(Type, V, #{pattern => Pat})]}
+    end.

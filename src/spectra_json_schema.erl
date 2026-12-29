@@ -97,7 +97,9 @@ do_to_schema(
     of
         continue ->
             Type = spectra_type_info:get_type(TypeInfo, N, Arity),
-            TypeWithoutVars0 = spectra_util:apply_args(TypeInfo, Type, Args),
+            TypeWithoutVars0 = spectra_type:propagate_params(
+                UserTypeRef, spectra_util:apply_args(TypeInfo, Type, Args)
+            ),
             TypeWithoutVars = spectra_abstract_code:apply_ref_meta(
                 TypeWithoutVars0, UserTypeRef#sp_user_type_ref.meta
             ),
@@ -355,7 +357,7 @@ missing_value_schema(Schema, #sp_config{nil_fields = NilFields}) when
     json_schema_object().
 list_item_schema(TypeInfo, ItemType, Config) ->
     ItemSchema = to_schema_for_sp_type(TypeInfo, ItemType, Config),
-    case spectra_type:can_be_missing(TypeInfo, ItemType) of
+    case spectra_type:can_be_missing(TypeInfo, ItemType, Config) of
         {true, _} -> allow_null(ItemSchema);
         false -> ItemSchema
     end.
@@ -553,7 +555,7 @@ process_map_fields(
     ValueSchemas,
     Config
 ) ->
-    Missing = spectra_type:can_be_missing(TypeInfo, FieldType),
+    Missing = spectra_type:can_be_missing(TypeInfo, FieldType, Config),
     FieldSchema = field_schema(TypeInfo, FieldType, Missing, Config),
     NewProperties = Properties#{BinaryName => FieldSchema},
     %% Optional (`=>`) fields are never required: the encoder leaves an absent
@@ -580,7 +582,7 @@ process_map_fields(
             erlang:error({type_not_supported, Field});
         true ->
             KeySchema = do_to_schema(TypeInfo, KeyType, Config),
-            Missing = spectra_type:can_be_missing(TypeInfo, ValType),
+            Missing = spectra_type:can_be_missing(TypeInfo, ValType, Config),
             ValueSchema = field_schema(TypeInfo, ValType, Missing, Config),
             process_map_fields(
                 TypeInfo,
@@ -630,7 +632,7 @@ process_record_fields(
     Required,
     Config
 ) ->
-    Missing = spectra_type:can_be_missing(TypeInfo, FieldType),
+    Missing = spectra_type:can_be_missing(TypeInfo, FieldType, Config),
     FieldSchema = field_schema(TypeInfo, FieldType, Missing, Config),
     NewProperties = Properties#{BinaryName => FieldSchema},
     NewRequired =
