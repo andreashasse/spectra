@@ -844,7 +844,7 @@ When a map has both typed fields (e.g., `binary() => integer()`) and exact liter
 
 ### Decoding `float()` from JSON
 
-JSON has no separate integer and float types (e.g. JavaScript `JSON.stringify(1.0)` produces `"1"`), and Spectra's generated JSON Schema for `float()` (`{"type": "number", "format": "float"}`) accepts whole numbers. By default, decoding JSON for `float()` accepts whole-number JSON values and converts them with `float/1` (integers outside IEEE-754 float range still return `type_mismatch`). Encoding `float()` always requires an Erlang float.
+JSON has no separate integer and float types (e.g. JavaScript `JSON.stringify(1.0)` produces `"1"`), and Spectra's generated JSON Schema for `float()` (`{"type": "number", "format": "float"}`) accepts whole numbers. By default, decoding JSON for `float()` accepts whole-number JSON values and converts them with `float/1` (integers outside IEEE-754 float range still return `type_mismatch`). In unions, all members are tried strictly first and integer-to-float coercion is used only if no member matches strictly, so unions like `float() | integer()` or `#a{v :: float()} | #b{v :: integer()}` still match their integer branch without precision loss. Encoding `float()` always requires an Erlang float.
 
 The `float_decoding` application setting controls this globally:
 

@@ -3,17 +3,21 @@
 -include_lib("eunit/include/eunit.hrl").
 
 -include("../include/spectra.hrl").
--include("../include/spectra_internal.hrl").
 
 -compile(nowarn_unused_type).
 
 -record(pos, {x :: float(), y :: float()}).
+-record(float_box, {v :: float()}).
+-record(int_box, {v :: integer()}).
 
 -type number_data() :: #{name := string(), value := number()}.
 -type my_float() :: float().
 -type pos() :: #pos{}.
+-type pos_or_undefined() :: #pos{} | undefined.
 -type int_or_float() :: integer() | float().
 -type float_or_int() :: float() | integer().
+-type float_or_binary() :: float() | binary().
+-type float_rec_or_int_rec() :: #float_box{} | #int_box{}.
 
 %% Test function to validate number type
 validate_number_test() ->
@@ -35,12 +39,9 @@ validate_number_test() ->
     ?assertMatch(
         [
             #sp_error{
+                location = [value],
                 type = type_mismatch,
-                ctx =
-                    #{
-                        type := #sp_simple_type{type = number},
-                        value := "not a number"
-                    }
+                ctx = #{value := "not a number"}
             }
         ],
         Errors
@@ -62,12 +63,9 @@ validate_number_test() ->
     ?assertMatch(
         [
             #sp_error{
+                location = [value],
                 type = type_mismatch,
-                ctx =
-                    #{
-                        type := #sp_simple_type{type = number},
-                        value := <<"not a number">>
-                    }
+                ctx = #{value := <<"not a number">>}
             }
         ],
         FromErrors
@@ -104,50 +102,25 @@ float_decode_overflow_integer_test() ->
     HugePos = <<"1", (binary:copy(<<"0">>, 400))/binary>>,
     HugeNeg = <<"-1", (binary:copy(<<"0">>, 400))/binary>>,
     ?assertMatch(
-        {error, [
-            #sp_error{
-                type = type_mismatch,
-                ctx = #{type := #sp_simple_type{type = float}}
-            }
-        ]},
+        {error, [#sp_error{location = [], type = type_mismatch}]},
         spectra:decode(json, ?MODULE, my_float, HugePos)
     ),
     ?assertMatch(
-        {error, [
-            #sp_error{
-                type = type_mismatch,
-                ctx = #{type := #sp_simple_type{type = float}}
-            }
-        ]},
+        {error, [#sp_error{location = [], type = type_mismatch}]},
         spectra:decode(json, ?MODULE, my_float, HugeNeg)
     ).
 
 float_decode_invalid_values_test() ->
     ?assertMatch(
-        {error, [
-            #sp_error{
-                type = type_mismatch,
-                ctx = #{type := #sp_simple_type{type = float}, value := <<"1.0">>}
-            }
-        ]},
+        {error, [#sp_error{location = [], type = type_mismatch, ctx = #{value := <<"1.0">>}}]},
         spectra:decode(json, ?MODULE, my_float, <<"\"1.0\"">>)
     ),
     ?assertMatch(
-        {error, [
-            #sp_error{
-                type = type_mismatch,
-                ctx = #{type := #sp_simple_type{type = float}, value := true}
-            }
-        ]},
+        {error, [#sp_error{location = [], type = type_mismatch, ctx = #{value := true}}]},
         spectra:decode(json, ?MODULE, my_float, <<"true">>)
     ),
     ?assertMatch(
-        {error, [
-            #sp_error{
-                type = type_mismatch,
-                ctx = #{type := #sp_simple_type{type = float}, value := null}
-            }
-        ]},
+        {error, [#sp_error{location = [], type = type_mismatch, ctx = #{value := null}}]},
         spectra:decode(json, ?MODULE, my_float, <<"null">>)
     ).
 
@@ -157,12 +130,7 @@ float_encode_requires_erlang_float_test() ->
         spectra:encode(json, ?MODULE, my_float, 1.0, [pre_encoded])
     ),
     ?assertMatch(
-        {error, [
-            #sp_error{
-                type = type_mismatch,
-                ctx = #{type := #sp_simple_type{type = float}, value := 1}
-            }
-        ]},
+        {error, [#sp_error{location = [], type = type_mismatch, ctx = #{value := 1}}]},
         spectra:encode(json, ?MODULE, my_float, 1, [pre_encoded])
     ),
     ?assertEqual(
@@ -173,7 +141,26 @@ float_encode_requires_erlang_float_test() ->
 float_union_decode_test() ->
     ?assertEqual({ok, 1}, spectra:decode(json, ?MODULE, int_or_float, <<"1">>)),
     ?assertEqual({ok, 1.5}, spectra:decode(json, ?MODULE, int_or_float, <<"1.5">>)),
-    ?assertEqual({ok, 1.0}, spectra:decode(json, ?MODULE, float_or_int, <<"1">>)).
+    ?assertEqual({ok, 1}, spectra:decode(json, ?MODULE, float_or_int, <<"1">>)),
+    ?assertEqual(
+        {ok, 9007199254740993},
+        spectra:decode(json, ?MODULE, float_or_int, <<"9007199254740993">>)
+    ),
+    ?assertEqual({ok, 1.5}, spectra:decode(json, ?MODULE, float_or_int, <<"1.5">>)),
+    ?assertEqual(
+        {ok, #int_box{v = 3}},
+        spectra:decode(json, ?MODULE, float_rec_or_int_rec, <<"{\"v\":3}">>)
+    ),
+    ?assertEqual(
+        {ok, #float_box{v = 3.5}},
+        spectra:decode(json, ?MODULE, float_rec_or_int_rec, <<"{\"v\":3.5}">>)
+    ),
+    ?assertEqual({ok, 1.0}, spectra:decode(json, ?MODULE, float_or_binary, <<"1">>)),
+    ?assertEqual({ok, <<"hi">>}, spectra:decode(json, ?MODULE, float_or_binary, <<"\"hi\"">>)),
+    ?assertEqual(
+        {ok, #pos{x = 1.0, y = 2.5}},
+        spectra:decode(json, ?MODULE, pos_or_undefined, <<"{\"x\":1,\"y\":2.5}">>)
+    ).
 
 with_float_decoding(Value, Tests) ->
     {setup,
@@ -216,22 +203,11 @@ default_allows_integers_and_per_call_strict_rejects() ->
         spectra:decode(json, ?MODULE, pos, <<"{\"x\":1,\"y\":2.5}">>)
     ),
     ?assertMatch(
-        {error, [
-            #sp_error{
-                location = [x],
-                type = type_mismatch,
-                ctx = #{type := #sp_simple_type{type = float}, value := 1}
-            }
-        ]},
+        {error, [#sp_error{location = [x], type = type_mismatch, ctx = #{value := 1}}]},
         spectra:decode(json, ?MODULE, pos, <<"{\"x\":1,\"y\":2.5}">>, [{float_decoding, strict}])
     ),
     ?assertMatch(
-        {error, [
-            #sp_error{
-                type = type_mismatch,
-                ctx = #{type := #sp_simple_type{type = float}, value := 1}
-            }
-        ]},
+        {error, [#sp_error{location = [], type = type_mismatch, ctx = #{value := 1}}]},
         spectra:decode(
             json, ?MODULE, my_float, 1, [pre_decoded, {float_decoding, strict}]
         )
@@ -246,25 +222,13 @@ default_allows_integers_and_per_call_strict_rejects() ->
 per_call_option_works_with_type_info() ->
     TypeInfo = spectra_abstract_code:types_in_module(?MODULE),
     ?assertMatch(
-        {error, [
-            #sp_error{
-                location = [x],
-                type = type_mismatch,
-                ctx = #{type := #sp_simple_type{type = float}, value := 1}
-            }
-        ]},
+        {error, [#sp_error{location = [x], type = type_mismatch, ctx = #{value := 1}}]},
         spectra:decode(json, TypeInfo, pos, <<"{\"x\":1,\"y\":2.5}">>, [{float_decoding, strict}])
     ).
 
 strict_setting_rejects_integers() ->
     ?assertMatch(
-        {error, [
-            #sp_error{
-                location = [x],
-                type = type_mismatch,
-                ctx = #{type := #sp_simple_type{type = float}, value := 1}
-            }
-        ]},
+        {error, [#sp_error{location = [x], type = type_mismatch, ctx = #{value := 1}}]},
         spectra:decode(json, ?MODULE, pos, <<"{\"x\":1,\"y\":2.5}">>)
     ),
     ?assertEqual(
@@ -292,6 +256,7 @@ invalid_setting_raises_invalid_config() ->
 
 per_call_invalid_float_decoding_raises_badarg() ->
     assert_float_decoding_badarg([{float_decoding, bogus}], <<"allow_integers or strict">>),
+    assert_float_decoding_badarg([{float_decoding, undefined}], <<"allow_integers or strict">>),
     assert_float_decoding_badarg([float_decoding], <<"allow_integers or strict">>).
 
 assert_float_decoding_badarg(Options, ExpectedMessage) ->

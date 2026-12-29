@@ -104,7 +104,9 @@ How JSON decoding handles whole-number values for `float()`. Set it with
 
 - `allow_integers` (the default): whole-number JSON values (such as `1`)
   are accepted for `float()` and converted with `float/1`, matching the
-  generated JSON Schema (`{"type": "number", "format": "float"}`).
+  generated JSON Schema (`{"type": "number", "format": "float"}`). Unions
+  try all members strictly first and coerce only if none matches strictly,
+  so unions like `float() | integer()` preserve exact integer matches.
   Integers outside IEEE-754 float range still return a `type_mismatch`
   error.
 - `strict`: JSON decoding for `float()` only accepts floating-point JSON
@@ -271,12 +273,12 @@ decode(Format, ModuleOrTypeinfo, TypeOrRef, Data, Options) ->
 -spec decode_config(sp_config(), [decode_option()]) ->
     {ok, sp_config()} | {error, {float_decoding, term()}}.
 decode_config(Config, Options) ->
-    case proplists:get_value(float_decoding, Options) of
-        undefined ->
+    case proplists:lookup(float_decoding, Options) of
+        none ->
             {ok, Config};
-        Value when Value =:= allow_integers; Value =:= strict ->
+        {float_decoding, Value} when Value =:= allow_integers; Value =:= strict ->
             {ok, Config#sp_config{float_decoding = Value}};
-        Value ->
+        {float_decoding, Value} ->
             {error, {float_decoding, {invalid_option, Value}}}
     end.
 
