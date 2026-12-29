@@ -5,6 +5,7 @@
 %% to recursively encode and decode keys and values.
 
 -type word_counts() :: dict:dict(binary(), non_neg_integer()).
+-type maybe_word_counts() :: dict:dict(binary(), non_neg_integer()) | undefined.
 -type nested() :: dict:dict(binary(), dict:dict(binary(), integer())).
 
--export_type([word_counts/0, nested/0]).
+-export_type([word_counts/0, maybe_word_counts/0, nested/0]).
