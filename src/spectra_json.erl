@@ -159,9 +159,9 @@ to_json(TypeInfo, #sp_map{struct_name = StructName} = Map, Data, Config) when is
             map_to_json(TypeInfo, Map, Data, Config);
         _ ->
             %% For Elixir structs, we expect the data to have the __struct__ field
-            case maps:get('__struct__', Data, undefined) of
-                StructName ->
-                    map_to_json(TypeInfo, Map, Data, Config);
+            case maps:take('__struct__', Data) of
+                {StructName, CleanData} ->
+                    map_to_json(TypeInfo, Map, CleanData, Config);
                 _ ->
                     {error, [
                         sp_error:type_mismatch(Map, Data, #{message => <<"Struct mismatch">>})
@@ -252,20 +252,27 @@ list_to_json(TypeInfo, #sp_list{type = Type} = ListType, Data, Config) when is_l
 ) ->
     {ok, json:encode_value()} | {error, [spectra:error()]}.
 map_to_json(TypeInfo, #sp_map{fields = Fields}, Data, Config) ->
-    %% Check if this is an Elixir struct and remove __struct__ field for JSON serialization
-    DataWithoutStruct =
-        case maps:take('__struct__', Data) of
-            {_StructName, CleanData} ->
-                CleanData;
-            error ->
-                Data
+    DataForFields =
+        case has_struct_literal_field(Fields) of
+            true -> Data;
+            false -> maps:remove('__struct__', Data)
         end,
-    case map_fields_to_json(TypeInfo, Fields, DataWithoutStruct, Config) of
+    case map_fields_to_json(TypeInfo, Fields, DataForFields, Config) of
         {ok, MapFields} ->
             {ok, maps:from_list(MapFields)};
         {error, Errors} ->
             {error, Errors}
     end.
+
+-spec has_struct_literal_field([spectra:map_field()]) -> boolean().
+has_struct_literal_field(Fields) ->
+    lists:any(
+        fun
+            (#literal_map_field{name = '__struct__'}) -> true;
+            (_) -> false
+        end,
+        Fields
+    ).
 
 -spec map_fields_to_json(
     TypeInfo :: spectra:type_info(),
@@ -1079,13 +1086,40 @@ map_literal_field_from_json(
     {FieldsAcc, ConsumedKeys}
 ) ->
     case Json of
-        #{BinaryName := FieldData} ->
-            case do_from_json(TypeInfo, FieldType, FieldData, Config) of
-                {ok, FieldJson} ->
-                    {ok, {[{FieldName, FieldJson} | FieldsAcc], [BinaryName | ConsumedKeys]}};
-                {error, Errs} ->
-                    {error, append_error_location(Errs, FieldName)}
+        #{BinaryName := FieldData} when FieldName =:= '__struct__' ->
+            case is_explicit_literal_type(TypeInfo, FieldType, Config) of
+                true ->
+                    decode_literal_field_value(
+                        TypeInfo,
+                        FieldType,
+                        FieldData,
+                        FieldName,
+                        BinaryName,
+                        FieldsAcc,
+                        ConsumedKeys,
+                        Config
+                    );
+                false ->
+                    {error, [
+                        sp_error:append_location(
+                            sp_error:type_mismatch(FieldType, FieldData, #{
+                                message => <<"reserved key">>
+                            }),
+                            FieldName
+                        )
+                    ]}
             end;
+        #{BinaryName := FieldData} ->
+            decode_literal_field_value(
+                TypeInfo,
+                FieldType,
+                FieldData,
+                FieldName,
+                BinaryName,
+                FieldsAcc,
+                ConsumedKeys,
+                Config
+            );
         #{} ->
             case {Kind, spectra_type:can_be_missing(TypeInfo, FieldType)} of
                 {assoc, _} ->
@@ -1101,6 +1135,106 @@ map_literal_field_from_json(
                         error ->
                             Remainder = maps:without(ConsumedKeys, Json),
                             {error, [sp_error:missing_data(Type, Remainder, [FieldName])]}
+                    end
+            end
+    end.
+
+-spec decode_literal_field_value(
+    spectra:type_info(),
+    spectra:sp_type(),
+    dynamic(),
+    atom() | integer(),
+    binary(),
+    [{atom() | integer(), dynamic()}],
+    [binary()],
+    spectra:sp_config()
+) ->
+    {ok, {[{atom() | integer(), dynamic()}], [binary()]}} | {error, [spectra:error()]}.
+decode_literal_field_value(
+    TypeInfo, FieldType, FieldData, FieldName, BinaryName, FieldsAcc, ConsumedKeys, Config
+) ->
+    case do_from_json(TypeInfo, FieldType, FieldData, Config) of
+        {ok, FieldJson} ->
+            {ok, {[{FieldName, FieldJson} | FieldsAcc], [BinaryName | ConsumedKeys]}};
+        {error, Errs} ->
+            {error, append_error_location(Errs, FieldName)}
+    end.
+
+-spec is_explicit_literal_type(spectra:type_info(), spectra:sp_type(), spectra:sp_config()) ->
+    boolean().
+is_explicit_literal_type(TypeInfo, Type, Config) ->
+    is_explicit_literal_type(TypeInfo, Type, Config, #{}).
+
+-spec is_explicit_literal_type(
+    spectra:type_info(),
+    spectra:sp_type(),
+    spectra:sp_config(),
+    #{{module(), spectra:sp_type_reference()} => true}
+) -> boolean().
+is_explicit_literal_type(_TypeInfo, #sp_literal{}, _Config, _Visited) ->
+    true;
+is_explicit_literal_type(TypeInfo, #sp_union{types = [_ | _] = Types}, Config, Visited) ->
+    lists:all(fun(T) -> is_explicit_literal_type(TypeInfo, T, Config, Visited) end, Types);
+is_explicit_literal_type(TypeInfo, #sp_type_with_variables{type = Inner}, Config, Visited) ->
+    is_explicit_literal_type(TypeInfo, Inner, Config, Visited);
+is_explicit_literal_type(
+    TypeInfo,
+    #sp_user_type_ref{type_name = Name, variables = Args, arity = Arity},
+    Config,
+    Visited
+) ->
+    Module = spectra_type_info:get_module(TypeInfo),
+    is_explicit_literal_ref(TypeInfo, Module, Name, Args, Arity, Config, Visited);
+is_explicit_literal_type(
+    _TypeInfo,
+    #sp_remote_type{mfargs = {Module, Name, Args}, arity = Arity},
+    Config,
+    Visited
+) ->
+    is_explicit_literal_ref(undefined, Module, Name, Args, Arity, Config, Visited);
+is_explicit_literal_type(_TypeInfo, _Other, _Config, _Visited) ->
+    false.
+
+-spec is_explicit_literal_ref(
+    undefined | spectra:type_info(),
+    module(),
+    atom(),
+    [spectra:sp_type()],
+    arity(),
+    spectra:sp_config(),
+    #{{module(), spectra:sp_type_reference()} => true}
+) -> boolean().
+is_explicit_literal_ref(MaybeTypeInfo, Module, Name, Args, Arity, Config, Visited) ->
+    TypeRef = {type, Name, Arity},
+    Key = {Module, TypeRef},
+    case Visited of
+        #{Key := true} ->
+            false;
+        #{} ->
+            case Config#sp_config.codecs of
+                #{Key := _} ->
+                    false;
+                #{} ->
+                    TargetTypeInfo =
+                        case MaybeTypeInfo of
+                            undefined -> spectra_module_types:get(Module, Config);
+                            _ -> MaybeTypeInfo
+                        end,
+                    case spectra_type_info:find_local_codec(TargetTypeInfo) of
+                        {ok, _} ->
+                            false;
+                        error ->
+                            case spectra_type_info:find_type(TargetTypeInfo, Name, Arity) of
+                                {ok, RefType} ->
+                                    Resolved = spectra_util:apply_args(
+                                        TargetTypeInfo, RefType, Args
+                                    ),
+                                    is_explicit_literal_type(
+                                        TargetTypeInfo, Resolved, Config, Visited#{Key => true}
+                                    );
+                                error ->
+                                    false
+                            end
                     end
             end
     end.

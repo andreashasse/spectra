@@ -18,7 +18,20 @@
 
 -include_lib("eunit/include/eunit.hrl").
 
--compile(nowarn_unused_type).
+-compile([nowarn_unused_type, nowarn_unused_record]).
+
+-spectra(#{only => [first_name, last_name]}).
+-record(person_only, {
+    first_name :: binary(),
+    last_name = <<"Doe">> :: binary(),
+    email = <<"x@y">> :: binary()
+}).
+
+-spectra(#{only => [first_name]}).
+-type person_only_narrow() :: #person_only{}.
+
+-spectra(#{only => [first_name, email]}).
+-type person_only_cannot_expand() :: #person_only{}.
 
 %% field_aliases: different fields at each site → merge
 %% Base aliases first_name → "firstName"; this module aliases last_name → "lastName".
@@ -157,4 +170,46 @@ only_cannot_expand_decode_test() ->
             #{<<"firstName">> => <<"Alice">>, <<"email">> => <<"a@b">>},
             [pre_decoded]
         )
+    ).
+
+record_only_intersection_test() ->
+    Rec = #person_only{first_name = <<"Alice">>, last_name = <<"Smith">>, email = <<"a@b">>},
+    ?assertEqual(
+        {ok, #{<<"first_name">> => <<"Alice">>}},
+        spectra:encode(json, ?MODULE, {type, person_only_narrow, 0}, Rec, [pre_encoded])
+    ),
+    ?assertEqual(
+        {ok, #person_only{first_name = <<"Alice">>, last_name = <<"Doe">>, email = <<"x@y">>}},
+        spectra:decode(
+            json,
+            ?MODULE,
+            {type, person_only_narrow, 0},
+            #{<<"first_name">> => <<"Alice">>, <<"last_name">> => <<"Smith">>},
+            [pre_decoded]
+        )
+    ),
+    ?assertEqual(
+        {ok, #{<<"first_name">> => <<"Alice">>}},
+        spectra:encode(json, ?MODULE, {type, person_only_cannot_expand, 0}, Rec, [pre_encoded])
+    ),
+    ?assertEqual(
+        {ok, #person_only{first_name = <<"Alice">>, last_name = <<"Doe">>, email = <<"x@y">>}},
+        spectra:decode(
+            json,
+            ?MODULE,
+            {type, person_only_cannot_expand, 0},
+            #{<<"first_name">> => <<"Alice">>, <<"email">> => <<"a@b">>},
+            [pre_decoded]
+        )
+    ),
+    Schema = spectra:schema(json_schema, ?MODULE, {type, person_only_cannot_expand, 0}, [
+        pre_encoded
+    ]),
+    ?assertMatch(
+        #{
+            type := <<"object">>,
+            properties := #{<<"first_name">> := #{type := <<"string">>}},
+            required := [<<"first_name">>]
+        },
+        Schema
     ).
