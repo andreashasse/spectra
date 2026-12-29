@@ -257,12 +257,7 @@ decode(Format, ModuleOrTypeInfo, TypeOrRef, Data, Options) ->
             {error, Cause} ->
                 erlang:error(badarg, none, [{error_info, #{module => ?MODULE, cause => Cause}}])
         end,
-    spectra_module_types:with_local_cache(Config, fun() ->
-        TypeInfo =
-            case is_atom(ModuleOrTypeInfo) of
-                true -> spectra_module_types:get(ModuleOrTypeInfo, Config);
-                false -> ModuleOrTypeInfo
-            end,
+    with_type_info(ModuleOrTypeInfo, Config, fun(TypeInfo) ->
         do_decode(Format, TypeInfo, TypeOrRef, Data, Options, Config)
     end).
 
@@ -430,12 +425,7 @@ encode(Format, ModuleOrTypeinfo, TypeOrRef, Data, Options) ->
                 %% can hold personal data, does not end up in logged stack traces.
                 erlang:error(badarg, none, [{error_info, #{module => ?MODULE, cause => Cause}}])
         end,
-    spectra_module_types:with_local_cache(Config, fun() ->
-        TypeInfo =
-            case is_atom(ModuleOrTypeinfo) of
-                true -> spectra_module_types:get(ModuleOrTypeinfo, Config);
-                false -> ModuleOrTypeinfo
-            end,
+    with_type_info(ModuleOrTypeinfo, Config, fun(TypeInfo) ->
         do_encode(Format, TypeInfo, TypeOrRef, Data, Options, Config)
     end).
 
@@ -593,12 +583,7 @@ schema(Format, ModuleOrTypeInfo, TypeOrRef, Options) ->
             {error, Cause} ->
                 erlang:error(badarg, none, [{error_info, #{module => ?MODULE, cause => Cause}}])
         end,
-    spectra_module_types:with_local_cache(Config, fun() ->
-        TypeInfo =
-            case is_atom(ModuleOrTypeInfo) of
-                true -> spectra_module_types:get(ModuleOrTypeInfo, Config);
-                false -> ModuleOrTypeInfo
-            end,
+    with_type_info(ModuleOrTypeInfo, Config, fun(TypeInfo) ->
         do_schema(Format, TypeInfo, TypeOrRef, Options, Config)
     end).
 
@@ -729,6 +714,21 @@ type_ref_from_meta(SpType) ->
         #{} -> error
     end.
 
+-spec with_type_info(
+    module() | type_info(),
+    sp_config(),
+    fun((type_info()) -> Result)
+) -> Result.
+with_type_info(ModuleOrTypeInfo, Config, Fun) ->
+    spectra_module_types:with_local_cache(Config, fun() ->
+        TypeInfo =
+            case is_atom(ModuleOrTypeInfo) of
+                true -> spectra_module_types:get(ModuleOrTypeInfo, Config);
+                false -> ModuleOrTypeInfo
+            end,
+        Fun(TypeInfo)
+    end).
+
 -spec unknown_fields_config(sp_config(), [decode_option() | schema_option()]) ->
     {ok, sp_config()} | {error, {unknown_fields, {invalid_option, term()}}}.
 unknown_fields_config(Config, Options) ->
@@ -774,12 +774,9 @@ Called by `erl_error` and by Elixir to build the error message.
 """.
 -spec format_error(Reason :: term(), StackTrace :: erlang:stacktrace()) ->
     #{pos_integer() | general => unicode:chardata()}.
-format_error(badarg, [{_M, schema, 4, Info} | _]) ->
+format_error(badarg, [{_M, _F, Arity, Info} | _]) when is_integer(Arity), Arity > 0 ->
     #{cause := Cause} = proplists:get_value(error_info, Info),
-    #{4 => format_cause(Cause)};
-format_error(badarg, [{_M, _F, _As, Info} | _]) ->
-    #{cause := Cause} = proplists:get_value(error_info, Info),
-    #{5 => format_cause(Cause)}.
+    #{Arity => format_cause(Cause)}.
 
 -spec format_cause({nil_fields | unknown_fields, term()}) -> unicode:chardata().
 format_cause({nil_fields, null_with_omit_setting}) ->

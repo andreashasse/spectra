@@ -105,35 +105,26 @@
 -type empty_or_user() :: #{} | user().
 -type user_dict() :: dict:dict(binary(), user()).
 
-with_unknown_fields(Value, Tests) ->
+with_env(Key, Value, Tests) ->
     {setup,
         fun() ->
-            Previous = application:get_env(spectra, unknown_fields),
-            ok = set_unknown_fields(Value),
+            Previous = application:get_env(spectra, Key),
+            case Value of
+                unset -> application:unset_env(spectra, Key);
+                _ -> application:set_env(spectra, Key, Value)
+            end,
             Previous
         end,
-        fun(Previous) -> ok = restore_unknown_fields(Previous) end, Tests}.
+        fun
+            (undefined) -> application:unset_env(spectra, Key);
+            ({ok, OldValue}) -> application:set_env(spectra, Key, OldValue)
+        end, Tests}.
 
-with_codecs(Codecs, Tests) ->
-    {setup,
-        fun() ->
-            Previous = application:get_env(spectra, codecs),
-            ok = application:set_env(spectra, codecs, Codecs),
-            Previous
-        end,
-        fun(Previous) ->
-            case Previous of
-                undefined -> application:unset_env(spectra, codecs);
-                {ok, OldCodecs} -> application:set_env(spectra, codecs, OldCodecs)
-            end
-        end,
-        Tests}.
+decode(Type, Data) ->
+    spectra:decode(json, ?MODULE, Type, Data, [pre_decoded]).
 
-set_unknown_fields(unset) -> application:unset_env(spectra, unknown_fields);
-set_unknown_fields(Value) -> application:set_env(spectra, unknown_fields, Value).
-
-restore_unknown_fields(undefined) -> application:unset_env(spectra, unknown_fields);
-restore_unknown_fields({ok, Value}) -> application:set_env(spectra, unknown_fields, Value).
+decode(Type, Data, Options) ->
+    spectra:decode(json, ?MODULE, Type, Data, [pre_decoded | Options]).
 
 schema(Type) ->
     spectra:schema(json_schema, ?MODULE, Type, [pre_encoded]).
@@ -174,14 +165,14 @@ openapi_spec() ->
 
 default_test_() ->
     [
-        with_unknown_fields(unset, [
+        with_env(unknown_fields, unset, [
             fun default_config_is_ignore/0,
             fun ignore_accepts_extra_keys_on_decode/0,
             fun ignore_schema_omits_additional_properties/0,
             fun ignore_openapi_omits_additional_properties/0,
             fun per_call_reject_overrides_ignore/0
         ]),
-        with_unknown_fields(ignore, [
+        with_env(unknown_fields, ignore, [
             fun ignore_accepts_extra_keys_on_decode/0,
             fun ignore_schema_omits_additional_properties/0,
             fun ignore_openapi_omits_additional_properties/0,
@@ -203,34 +194,16 @@ ignore_accepts_extra_keys_on_decode() ->
         {ok, #{type => square, side => 1}},
         spectra:decode(json, ?MODULE, square, SquareJson)
     ),
-    ?assertEqual(
-        {ok, #{}},
-        spectra:decode(json, ?MODULE, empty_map, #{<<"x">> => 1}, [pre_decoded])
-    ),
+    ?assertEqual({ok, #{}}, decode(empty_map, #{<<"x">> => 1})),
     ?assertEqual(
         {ok, #{color => <<"red">>}},
-        spectra:decode(
-            json,
-            ?MODULE,
-            constrained_key_map,
-            #{<<"color">> => <<"red">>, <<"extra">> => <<"x">>},
-            [pre_decoded]
-        )
+        decode(constrained_key_map, #{<<"color">> => <<"red">>, <<"extra">> => <<"x">>})
     ),
     ?assertEqual(
         {ok, #{name => <<"n">>}},
-        spectra:decode(
-            json,
-            ?MODULE,
-            mixed_constrained_key_map,
-            #{<<"name">> => <<"n">>, <<"other">> => 1},
-            [pre_decoded]
-        )
+        decode(mixed_constrained_key_map, #{<<"name">> => <<"n">>, <<"other">> => 1})
     ),
-    ?assertEqual(
-        {ok, #{a => 1}},
-        spectra:decode(json, ?MODULE, subset_union, #{<<"a">> => 1, <<"b">> => 2}, [pre_decoded])
-    ).
+    ?assertEqual({ok, #{a => 1}}, decode(subset_union, #{<<"a">> => 1, <<"b">> => 2})).
 
 ignore_schema_omits_additional_properties() ->
     UserSchema = schema(user),
@@ -311,7 +284,7 @@ per_call_reject_overrides_ignore() ->
     ).
 
 reject_test_() ->
-    with_unknown_fields(reject, [
+    with_env(unknown_fields, reject, [
         fun reject_issue_212_repro/0,
         fun reject_valid_payloads_including_optional_and_nullable/0,
         fun reject_multiple_unknown_keys_sorted_without_creating_atoms/0,
@@ -383,31 +356,21 @@ reject_issue_212_repro() ->
 reject_valid_payloads_including_optional_and_nullable() ->
     ?assertEqual(
         {ok, #{name => <<"Ann">>, nickname => undefined}},
-        spectra:decode(json, ?MODULE, with_optional, #{<<"name">> => <<"Ann">>}, [pre_decoded])
+        decode(with_optional, #{<<"name">> => <<"Ann">>})
     ),
     ?assertEqual(
         {ok, #{name => <<"Ann">>, nickname => undefined, bio => <<"hi">>}},
-        spectra:decode(
-            json,
-            ?MODULE,
-            with_optional,
-            #{<<"name">> => <<"Ann">>, <<"nickname">> => null, <<"bio">> => <<"hi">>},
-            [pre_decoded]
-        )
+        decode(with_optional, #{
+            <<"name">> => <<"Ann">>, <<"nickname">> => null, <<"bio">> => <<"hi">>
+        })
     ),
     ?assertEqual(
         {ok, #with_opt_rec{name = <<"Ann">>, nickname = undefined}},
-        spectra:decode(json, ?MODULE, with_opt_rec, #{<<"name">> => <<"Ann">>}, [pre_decoded])
+        decode(with_opt_rec, #{<<"name">> => <<"Ann">>})
     ),
     ?assertEqual(
         {ok, #with_opt_rec{name = <<"Ann">>, nickname = undefined}},
-        spectra:decode(
-            json,
-            ?MODULE,
-            with_opt_rec,
-            #{<<"name">> => <<"Ann">>, <<"nickname">> => null},
-            [pre_decoded]
-        )
+        decode(with_opt_rec, #{<<"name">> => <<"Ann">>, <<"nickname">> => null})
     ).
 
 reject_multiple_unknown_keys_sorted_without_creating_atoms() ->
@@ -415,18 +378,12 @@ reject_multiple_unknown_keys_sorted_without_creating_atoms() ->
     KeyB = <<"spectra_nonexistent_unknown_b_212_test">>,
     ?assertError(badarg, binary_to_existing_atom(KeyA, utf8)),
     ?assertError(badarg, binary_to_existing_atom(KeyB, utf8)),
-    Result = spectra:decode(
-        json,
-        ?MODULE,
-        user,
-        #{
-            <<"user_id">> => <<"u1">>,
-            <<"display_name">> => <<"A">>,
-            KeyB => 2,
-            KeyA => 1
-        },
-        [pre_decoded]
-    ),
+    Result = decode(user, #{
+        <<"user_id">> => <<"u1">>,
+        <<"display_name">> => <<"A">>,
+        KeyB => 2,
+        KeyA => 1
+    }),
     ?assertMatch(
         {error, [
             #sp_error{location = [KeyA], type = unknown_field, ctx = #{value := 1}},
@@ -440,13 +397,7 @@ reject_multiple_unknown_keys_sorted_without_creating_atoms() ->
 reject_missing_required_reports_missing_data() ->
     ?assertMatch(
         {error, [#sp_error{location = [display_name], type = missing_data}]},
-        spectra:decode(
-            json,
-            ?MODULE,
-            user,
-            #{<<"user_id">> => <<"u1">>, <<"extra">> => 1},
-            [pre_decoded]
-        )
+        decode(user, #{<<"user_id">> => <<"u1">>, <<"extra">> => 1})
     ).
 
 reject_nested_objects_locations_and_schema() ->
@@ -454,37 +405,25 @@ reject_nested_objects_locations_and_schema() ->
         {error, [
             #sp_error{location = [meta, <<"extra">>], type = unknown_field, ctx = #{value := 1}}
         ]},
-        spectra:decode(
-            json,
-            ?MODULE,
-            outer,
-            #{
-                <<"user">> => #{<<"user_id">> => <<"u1">>, <<"display_name">> => <<"A">>},
-                <<"meta">> => #{<<"label">> => <<"ok">>, <<"extra">> => 1}
-            },
-            [pre_decoded]
-        )
+        decode(outer, #{
+            <<"user">> => #{<<"user_id">> => <<"u1">>, <<"display_name">> => <<"A">>},
+            <<"meta">> => #{<<"label">> => <<"ok">>, <<"extra">> => 1}
+        })
     ),
     ?assertMatch(
         {error, [
             #sp_error{location = [items, 2, <<"extra">>], type = unknown_field, ctx = #{value := 9}}
         ]},
-        spectra:decode(
-            json,
-            ?MODULE,
-            user_list,
-            #{
-                <<"items">> => [
-                    #{<<"user_id">> => <<"u1">>, <<"display_name">> => <<"A">>},
-                    #{
-                        <<"user_id">> => <<"u2">>,
-                        <<"display_name">> => <<"B">>,
-                        <<"extra">> => 9
-                    }
-                ]
-            },
-            [pre_decoded]
-        )
+        decode(user_list, #{
+            <<"items">> => [
+                #{<<"user_id">> => <<"u1">>, <<"display_name">> => <<"A">>},
+                #{
+                    <<"user_id">> => <<"u2">>,
+                    <<"display_name">> => <<"B">>,
+                    <<"extra">> => 9
+                }
+            ]
+        })
     ),
     OuterSchema = schema(outer),
     ?assertMatch(
@@ -565,13 +504,7 @@ reject_typed_and_constrained_key_maps() ->
         {error, [
             #sp_error{location = [<<"extra">>], type = unknown_field, ctx = #{value := <<"x">>}}
         ]},
-        spectra:decode(
-            json,
-            ?MODULE,
-            constrained_key_map,
-            #{<<"color">> => <<"red">>, <<"extra">> => <<"x">>},
-            [pre_decoded]
-        )
+        decode(constrained_key_map, #{<<"color">> => <<"red">>, <<"extra">> => <<"x">>})
     ),
     MixedConstrainedSchema = schema(mixed_constrained_key_map),
     ?assertMatch(
@@ -591,18 +524,14 @@ reject_typed_and_constrained_key_maps() ->
     InvalidMixedConstrained = #{<<"name">> => <<"n">>, <<"other">> => 1},
     ?assertEqual(
         {ok, #{name => <<"n">>, color => 1}},
-        spectra:decode(json, ?MODULE, mixed_constrained_key_map, ValidMixedConstrained, [
-            pre_decoded
-        ])
+        decode(mixed_constrained_key_map, ValidMixedConstrained)
     ),
     ?assertMatch({ok, _}, jesse_validate(MixedConstrainedSchema, ValidMixedConstrained)),
     ?assertMatch(
         {error, [
             #sp_error{location = [<<"other">>], type = unknown_field, ctx = #{value := 1}}
         ]},
-        spectra:decode(json, ?MODULE, mixed_constrained_key_map, InvalidMixedConstrained, [
-            pre_decoded
-        ])
+        decode(mixed_constrained_key_map, InvalidMixedConstrained)
     ),
     ?assertMatch({error, _}, jesse_validate(MixedConstrainedSchema, InvalidMixedConstrained)),
     MixedNonemptySchema = schema(mixed_nonempty_key_map),
@@ -623,12 +552,12 @@ reject_typed_and_constrained_key_maps() ->
     InvalidMixedNonempty = #{<<"name">> => <<"n">>, <<>> => 1},
     ?assertEqual(
         {ok, #{name => <<"n">>, <<"x">> => 1}},
-        spectra:decode(json, ?MODULE, mixed_nonempty_key_map, ValidMixedNonempty, [pre_decoded])
+        decode(mixed_nonempty_key_map, ValidMixedNonempty)
     ),
     ?assertMatch({ok, _}, jesse_validate(MixedNonemptySchema, ValidMixedNonempty)),
     ?assertMatch(
         {error, [#sp_error{location = [<<>>], type = unknown_field, ctx = #{value := 1}}]},
-        spectra:decode(json, ?MODULE, mixed_nonempty_key_map, InvalidMixedNonempty, [pre_decoded])
+        decode(mixed_nonempty_key_map, InvalidMixedNonempty)
     ),
     ?assertMatch({error, _}, jesse_validate(MixedNonemptySchema, InvalidMixedNonempty)),
     MixedBothSchema = schema(mixed_constrained_and_unconstrained_map),
@@ -636,13 +565,9 @@ reject_typed_and_constrained_key_maps() ->
     json_schema_validator_helper:validate_or_skip(MixedBothSchema),
     ?assertEqual(
         {ok, #{name => <<"n">>, <<"other">> => <<"v">>}},
-        spectra:decode(
-            json,
-            ?MODULE,
-            mixed_constrained_and_unconstrained_map,
-            #{<<"name">> => <<"n">>, <<"other">> => <<"v">>},
-            [pre_decoded]
-        )
+        decode(mixed_constrained_and_unconstrained_map, #{
+            <<"name">> => <<"n">>, <<"other">> => <<"v">>
+        })
     ),
     NonExistentAtomKey = <<"spectra_nonexistent_atom_key_212_test">>,
     ?assertError(badarg, binary_to_existing_atom(NonExistentAtomKey, utf8)),
@@ -654,42 +579,21 @@ reject_typed_and_constrained_key_maps() ->
                 ctx = #{value := <<"v">>}
             }
         ]},
-        spectra:decode(
-            json,
-            ?MODULE,
-            atom_key_map,
-            #{NonExistentAtomKey => <<"v">>},
-            [pre_decoded]
-        )
+        decode(atom_key_map, #{NonExistentAtomKey => <<"v">>})
     ),
     ?assertError(badarg, binary_to_existing_atom(NonExistentAtomKey, utf8)).
 
 reject_integer_key_literal_map() ->
     ?assertMatch(
         {error, [#sp_error{location = [<<"2">>], type = unknown_field, ctx = #{value := <<"b">>}}]},
-        spectra:decode(
-            json,
-            ?MODULE,
-            int_key_map,
-            #{<<"1">> => <<"a">>, <<"2">> => <<"b">>},
-            [pre_decoded]
-        )
+        decode(int_key_map, #{<<"1">> => <<"a">>, <<"2">> => <<"b">>})
     ).
 
 reject_duplicate_and_large_literal_maps() ->
-    ?assertEqual(
-        {ok, #{1 => 1, '1' => 1}},
-        spectra:decode(json, ?MODULE, dup_literal_map, #{<<"1">> => 1}, [pre_decoded])
-    ),
+    ?assertEqual({ok, #{1 => 1, '1' => 1}}, decode(dup_literal_map, #{<<"1">> => 1})),
     ?assertMatch(
         {error, [#sp_error{location = [<<"extra">>], type = unknown_field, ctx = #{value := 2}}]},
-        spectra:decode(
-            json,
-            ?MODULE,
-            dup_literal_map,
-            #{<<"1">> => 1, <<"extra">> => 2},
-            [pre_decoded]
-        )
+        decode(dup_literal_map, #{<<"1">> => 1, <<"extra">> => 2})
     ),
     LargeJson =
         #{
@@ -701,13 +605,10 @@ reject_duplicate_and_large_literal_maps() ->
             binary_to_existing_atom(<<"k", (integer_to_binary(I))/binary>>, utf8) => I
          || I <- lists:seq(1, 18)
         },
-    ?assertEqual(
-        {ok, LargeExpected},
-        spectra:decode(json, ?MODULE, large_map, LargeJson, [pre_decoded])
-    ),
+    ?assertEqual({ok, LargeExpected}, decode(large_map, LargeJson)),
     ?assertMatch(
         {error, [#sp_error{location = [<<"extra">>], type = unknown_field, ctx = #{value := 99}}]},
-        spectra:decode(json, ?MODULE, large_map, LargeJson#{<<"extra">> => 99}, [pre_decoded])
+        decode(large_map, LargeJson#{<<"extra">> => 99})
     ),
     LargeDupBase = maps:from_list(
         [{<<"1">>, 1} | [{<<"k", (integer_to_binary(I))/binary>>, I} || I <- lists:seq(2, 17)]]
@@ -722,37 +623,22 @@ reject_duplicate_and_large_literal_maps() ->
             ]
         ]
     ),
-    ?assertEqual(
-        {ok, LargeDupExpected},
-        spectra:decode(json, ?MODULE, large_dup_map, LargeDupBase, [pre_decoded])
-    ),
+    ?assertEqual({ok, LargeDupExpected}, decode(large_dup_map, LargeDupBase)),
     ?assertMatch(
         {error, [#sp_error{location = [<<"extra">>], type = unknown_field, ctx = #{value := 99}}]},
-        spectra:decode(json, ?MODULE, large_dup_map, LargeDupBase#{<<"extra">> => 99}, [
-            pre_decoded
-        ])
+        decode(large_dup_map, LargeDupBase#{<<"extra">> => 99})
     ).
 
 reject_field_aliases() ->
     ?assertEqual(
         {ok, #user{user_id = <<"u1">>, display_name = <<"A">>}},
-        spectra:decode(
-            json,
-            ?MODULE,
-            aliased_user,
-            #{<<"userId">> => <<"u1">>, <<"displayName">> => <<"A">>},
-            [pre_decoded]
-        )
+        decode(aliased_user, #{<<"userId">> => <<"u1">>, <<"displayName">> => <<"A">>})
     ),
     ?assertMatch(
         {error, [#sp_error{location = [<<"user_id">>], type = unknown_field}]},
-        spectra:decode(
-            json,
-            ?MODULE,
-            aliased_user,
-            #{<<"userId">> => <<"u1">>, <<"displayName">> => <<"A">>, <<"user_id">> => <<"u1">>},
-            [pre_decoded]
-        )
+        decode(aliased_user, #{
+            <<"userId">> => <<"u1">>, <<"displayName">> => <<"A">>, <<"user_id">> => <<"u1">>
+        })
     ),
     ?assertMatch(
         #{
@@ -765,13 +651,7 @@ reject_field_aliases() ->
 reject_only_filtered_record_and_map() ->
     ?assertMatch(
         {error, [#sp_error{location = [<<"display_name">>], type = unknown_field}]},
-        spectra:decode(
-            json,
-            ?MODULE,
-            only_user_rec,
-            #{<<"user_id">> => <<"u1">>, <<"display_name">> => <<"A">>},
-            [pre_decoded]
-        )
+        decode(only_user_rec, #{<<"user_id">> => <<"u1">>, <<"display_name">> => <<"A">>})
     ),
     ?assertMatch(
         #{additionalProperties := false, properties := #{<<"user_id">> := _}},
@@ -779,13 +659,7 @@ reject_only_filtered_record_and_map() ->
     ),
     ?assertMatch(
         {error, [#sp_error{location = [<<"side">>], type = unknown_field}]},
-        spectra:decode(
-            json,
-            ?MODULE,
-            only_square,
-            #{<<"type">> => <<"square">>, <<"side">> => 1},
-            [pre_decoded]
-        )
+        decode(only_square, #{<<"type">> => <<"square">>, <<"side">> => 1})
     ),
     ?assertMatch(
         #{additionalProperties := false, properties := #{<<"type">> := _}},
@@ -805,27 +679,12 @@ reject_unions_and_disambiguation() ->
                 }
             }
         ]},
-        spectra:decode(
-            json,
-            ?MODULE,
-            shape,
-            #{<<"type">> => <<"square">>, <<"side">> => 1, <<"x">> => 2},
-            [pre_decoded]
-        )
+        decode(shape, #{<<"type">> => <<"square">>, <<"side">> => 1, <<"x">> => 2})
     ),
-    ?assertEqual(
-        {ok, #{a => 1, b => 2}},
-        spectra:decode(json, ?MODULE, subset_union, #{<<"a">> => 1, <<"b">> => 2}, [pre_decoded])
-    ),
+    ?assertEqual({ok, #{a => 1, b => 2}}, decode(subset_union, #{<<"a">> => 1, <<"b">> => 2})),
     ?assertEqual(
         {ok, #user{user_id = <<"u1">>, display_name = <<"A">>}},
-        spectra:decode(
-            json,
-            ?MODULE,
-            empty_or_user,
-            #{<<"user_id">> => <<"u1">>, <<"display_name">> => <<"A">>},
-            [pre_decoded]
-        )
+        decode(empty_or_user, #{<<"user_id">> => <<"u1">>, <<"display_name">> => <<"A">>})
     ).
 
 reject_elixir_struct() ->
@@ -894,20 +753,19 @@ reject_openapi_emits_additional_properties_false() ->
 per_call_ignore_overrides_reject() ->
     ?assertEqual(
         {ok, #user{user_id = <<"u1">>, display_name = <<"A">>}},
-        spectra:decode(
-            json,
-            ?MODULE,
+        decode(
             user,
             #{<<"user_id">> => <<"u1">>, <<"display_name">> => <<"A">>, <<"extra">> => 1},
-            [pre_decoded, {unknown_fields, ignore}]
+            [{unknown_fields, ignore}]
         )
     ),
     ?assertNot(maps:is_key(additionalProperties, schema(user, [{unknown_fields, ignore}]))).
 
 dict_codec_propagates_unknown_fields_test_() ->
-    with_codecs(
+    with_env(
+        codecs,
         #{{dict, {type, dict, 2}} => spectra_dict_codec},
-        with_unknown_fields(reject, fun() ->
+        with_env(unknown_fields, reject, fun() ->
             ?assertMatch(
                 {error, [
                     #sp_error{
@@ -916,19 +774,13 @@ dict_codec_propagates_unknown_fields_test_() ->
                         ctx = #{value := 1}
                     }
                 ]},
-                spectra:decode(
-                    json,
-                    ?MODULE,
-                    user_dict,
-                    #{
-                        <<"k">> => #{
-                            <<"user_id">> => <<"u1">>,
-                            <<"display_name">> => <<"A">>,
-                            <<"extra">> => 1
-                        }
-                    },
-                    [pre_decoded]
-                )
+                decode(user_dict, #{
+                    <<"k">> => #{
+                        <<"user_id">> => <<"u1">>,
+                        <<"display_name">> => <<"A">>,
+                        <<"extra">> => 1
+                    }
+                })
             ),
             ?assertMatch(
                 #{additionalProperties := #{additionalProperties := false}},
@@ -938,12 +790,12 @@ dict_codec_propagates_unknown_fields_test_() ->
     ).
 
 invalid_config_test_() ->
-    with_unknown_fields(strict, fun() ->
+    with_env(unknown_fields, strict, fun() ->
         ?assertError({invalid_config, unknown_fields, strict}, spectra:get_config())
     end).
 
 invalid_options_test_() ->
-    with_unknown_fields(unset, [
+    with_env(unknown_fields, unset, [
         fun() ->
             assert_decode_badarg([{unknown_fields, strict}], <<"ignore or reject">>),
             assert_decode_badarg([{unknown_fields, undefined}], <<"ignore or reject">>),
@@ -958,29 +810,35 @@ invalid_options_test_() ->
 
 assert_decode_badarg(Options, ExpectedMessage) ->
     Data = #{<<"user_id">> => <<"u1">>, <<"display_name">> => <<"secret">>},
-    try spectra:decode(json, ?MODULE, user, Data, [pre_decoded | Options]) of
-        Result -> erlang:error({expected_badarg, Options, Result})
-    catch
-        error:badarg:Stacktrace ->
-            [TopFrame | _] = Stacktrace,
-            ?assertMatch({spectra, decode, 5, _}, TopFrame),
-            ?assertNot(contains(TopFrame, Data)),
-            #{5 := Message} = spectra:format_error(badarg, Stacktrace),
-            ?assertNotEqual(nomatch, string:find(Message, ExpectedMessage)),
-            Formatted = unicode:characters_to_binary(
-                erl_error:format_exception(error, badarg, Stacktrace)
-            ),
-            ?assertNotEqual(nomatch, string:find(Formatted, ExpectedMessage))
-    end.
+    assert_option_badarg(
+        decode,
+        5,
+        ExpectedMessage,
+        Data,
+        fun() -> decode(user, Data, Options) end
+    ).
 
 assert_schema_badarg(Options, ExpectedMessage) ->
-    try spectra:schema(json_schema, ?MODULE, user, Options) of
-        Result -> erlang:error({expected_badarg, Options, Result})
+    assert_option_badarg(
+        schema,
+        4,
+        ExpectedMessage,
+        none,
+        fun() -> spectra:schema(json_schema, ?MODULE, user, Options) end
+    ).
+
+assert_option_badarg(Function, Arity, ExpectedMessage, ForbiddenTerm, CallFun) ->
+    try CallFun() of
+        Result -> erlang:error({expected_badarg, Function, Result})
     catch
         error:badarg:Stacktrace ->
             [TopFrame | _] = Stacktrace,
-            ?assertMatch({spectra, schema, 4, _}, TopFrame),
-            #{4 := Message} = spectra:format_error(badarg, Stacktrace),
+            ?assertMatch({spectra, Function, Arity, _}, TopFrame),
+            case ForbiddenTerm of
+                none -> ok;
+                _ -> ?assertNot(contains(TopFrame, ForbiddenTerm))
+            end,
+            #{Arity := Message} = spectra:format_error(badarg, Stacktrace),
             ?assertNotEqual(nomatch, string:find(Message, ExpectedMessage)),
             Formatted = unicode:characters_to_binary(
                 erl_error:format_exception(error, badarg, Stacktrace)

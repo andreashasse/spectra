@@ -633,10 +633,7 @@ record_fields_to_schema(TypeInfo, #sp_rec{fields = Fields, meta = Meta}, Config)
         properties => Properties,
         required => Required
     },
-    case Config#sp_config.unknown_fields of
-        reject -> Base#{additionalProperties => false};
-        ignore -> Base
-    end.
+    map_add_if_not_value(Base, additionalProperties, additional_properties([], Config), undefined).
 
 -spec process_record_fields(
     spectra:type_info(),
