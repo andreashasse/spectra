@@ -498,7 +498,7 @@ raises `{invalid_example, ...}` from schema generation.
 
 ## Field Filtering with `only`
 
-The `only` key in the `-spectra()` attribute restricts which fields are included when encoding, decoding, and generating schemas for a map type. It works for plain Erlang maps and Elixir structs alike, similarly to Jason's `only` option.
+The `only` key in the `-spectra()` attribute restricts which fields are included when encoding, decoding, and generating schemas for a map or record type. It works for plain Erlang maps, Elixir structs, and Erlang records (directly on `-record(...)` or via a record type alias), similarly to Jason's `only` option.
 
 ```erlang
 -spectra(#{only => [name, age]}).

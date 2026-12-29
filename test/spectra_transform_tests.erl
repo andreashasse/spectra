@@ -65,3 +65,29 @@ injects_export_when_only_function_present_test() ->
     TypeInfo = Module:'__spectra_type_info__'(),
     ?assertEqual(hand_written_marker, TypeInfo),
     ?assert(erlang:function_exported(Module, '__spectra_type_info__', 0)).
+
+format_error_exported_and_missing_module_test() ->
+    {module, spectra_transform} = code:ensure_loaded(spectra_transform),
+    ?assert(erlang:function_exported(spectra_transform, format_error, 1)),
+    {error, [{_, [{0, spectra_transform, missing_module_attribute} | _]}], _} =
+        compile:forms([{eof, 1}], [binary, return_errors, {parse_transform, spectra_transform}]),
+    Msg = unicode:characters_to_list(spectra_transform:format_error(missing_module_attribute)),
+    ?assertNotEqual(nomatch, string:find(Msg, "module")).
+
+format_error_transform_failed_test() ->
+    Code =
+        "-module(test_transform_fail).\n"
+        "-spectra(#{title => <<\"Orphan\">>}).\n",
+    Forms = spectra_test_compile:parse_module(Code),
+    {error, [{_, [{_Line, spectra_transform, Reason}]}], _} =
+        compile:forms(Forms, [binary, return_errors, {parse_transform, spectra_transform}]),
+    ?assertMatch(
+        {transform_failed, test_transform_fail, error, {orphaned_spectra, _}, _Stack},
+        Reason
+    ),
+    Msg = unicode:characters_to_list(spectra_transform:format_error(Reason)),
+    ?assertNotEqual(nomatch, string:find(Msg, "test_transform_fail")),
+    ?assertNotEqual(nomatch, string:find(Msg, "orphaned_spectra")).
+
+format_error_unexpected_reason_crashes_test() ->
+    ?assertError(function_clause, spectra_transform:format_error(unexpected)).

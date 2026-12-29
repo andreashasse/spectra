@@ -31,7 +31,7 @@ eval_record_default({map, _, Assocs}) ->
     eval_literal_map(Assocs);
 eval_record_default(Expr) ->
     try
-        {value, integer_value(Expr)}
+        {value, number_value(Expr)}
     catch
         _:_ -> undefined
     end.
@@ -70,6 +70,48 @@ integer_value({op, _, Operator, Unary}) ->
             -integer_value(Unary);
         '+' ->
             integer_value(Unary);
+        'bnot' ->
+            bnot integer_value(Unary)
+    end.
+
+-spec number_value(dynamic()) -> number().
+number_value({char, _, Value}) when is_integer(Value) ->
+    Value;
+number_value({integer, _, Value}) when is_integer(Value) ->
+    Value;
+number_value({float, _, Value}) when is_float(Value) ->
+    Value;
+number_value({op, _, Operator, Left, Right}) ->
+    case Operator of
+        '-' ->
+            number_value(Left) - number_value(Right);
+        '+' ->
+            number_value(Left) + number_value(Right);
+        '*' ->
+            number_value(Left) * number_value(Right);
+        '/' ->
+            number_value(Left) / number_value(Right);
+        'div' ->
+            integer_value(Left) div integer_value(Right);
+        'rem' ->
+            integer_value(Left) rem integer_value(Right);
+        'band' ->
+            integer_value(Left) band integer_value(Right);
+        'bor' ->
+            integer_value(Left) bor integer_value(Right);
+        'bxor' ->
+            integer_value(Left) bxor integer_value(Right);
+        'bsl' ->
+            integer_value(Left) bsl integer_value(Right);
+        'bsr' ->
+            integer_value(Left) bsr integer_value(Right)
+    end;
+number_value({op, _, Operator, Unary}) ->
+    case Operator of
+        '-' ->
+            -number_value(Unary);
+        '+' ->
+            number_value(Unary);
         'bnot' ->
             bnot integer_value(Unary)
     end.

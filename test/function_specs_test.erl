@@ -89,6 +89,36 @@ process_id(_) ->
 with_bound_fun(_Module, _Args) ->
     42.
 
+-spec nested_bound_fun(
+    Arg :: [X],
+    {X, Y},
+    #{k := X},
+    fun((X) -> my_list(X)),
+    calendar:date() | X
+) -> maps:iterator(X, Y) when
+    X :: integer(),
+    Y :: binary().
+nested_bound_fun(_A, _B, _C, _D, _E) ->
+    maps:iterator(#{}).
+
+-spec chained_bound_fun([A]) -> {ok, A} when
+    A :: [B],
+    B :: {ok, C},
+    C :: integer().
+chained_bound_fun(_A) ->
+    {ok, [[{ok, 1}]]}.
+
+-spec diamond_bound_fun({X, X}) -> X when
+    X :: Y,
+    Y :: integer().
+diamond_bound_fun({X, _}) ->
+    X.
+
+-spec unconstrained_and_bound_fun(X, Y) -> {X, Y} when
+    X :: integer().
+unconstrained_and_bound_fun(X, Y) ->
+    {X, Y}.
+
 %% Function with multiple clauses in spec
 -spec multi_clause_func
     (my_id(), string()) -> #user{};
@@ -481,4 +511,145 @@ mixed_bounded_fun_spec_test() ->
             }
         ],
         MixedSpecs
+    ).
+
+bounded_fun_nested_substitution_test() ->
+    TypeInfo = spectra_abstract_code:types_in_module(?MODULE),
+    {ok, [Spec]} = spectra_type_info:find_function(TypeInfo, nested_bound_fun, 5),
+    ?assertMatch(
+        #sp_function_spec{
+            args = [
+                #sp_list{type = #sp_simple_type{type = integer}},
+                #sp_tuple{
+                    fields = [
+                        #sp_simple_type{type = integer},
+                        #sp_simple_type{type = binary}
+                    ]
+                },
+                #sp_map{
+                    fields = [
+                        #literal_map_field{
+                            kind = exact,
+                            name = k,
+                            val_type = #sp_simple_type{type = integer}
+                        }
+                    ]
+                },
+                #sp_function{
+                    args = [#sp_simple_type{type = integer}],
+                    return = #sp_user_type_ref{
+                        type_name = my_list,
+                        variables = [#sp_simple_type{type = integer}]
+                    }
+                },
+                #sp_union{
+                    types = [
+                        #sp_remote_type{mfargs = {calendar, date, []}},
+                        #sp_simple_type{type = integer}
+                    ]
+                }
+            ],
+            return = #sp_remote_type{
+                mfargs =
+                    {maps, iterator, [
+                        #sp_simple_type{type = integer},
+                        #sp_simple_type{type = binary}
+                    ]}
+            }
+        },
+        Spec
+    ).
+
+bounded_fun_chained_and_diamond_substitution_test() ->
+    TypeInfo = spectra_abstract_code:types_in_module(?MODULE),
+    {ok, [ChainedSpec]} = spectra_type_info:find_function(TypeInfo, chained_bound_fun, 1),
+    ?assertMatch(
+        #sp_function_spec{
+            args = [
+                #sp_list{
+                    type = #sp_list{
+                        type = #sp_tuple{
+                            fields = [#sp_literal{value = ok}, #sp_simple_type{type = integer}]
+                        }
+                    }
+                }
+            ],
+            return = #sp_tuple{
+                fields = [
+                    #sp_literal{value = ok},
+                    #sp_list{
+                        type = #sp_tuple{
+                            fields = [#sp_literal{value = ok}, #sp_simple_type{type = integer}]
+                        }
+                    }
+                ]
+            }
+        },
+        ChainedSpec
+    ),
+    {ok, [DiamondSpec]} = spectra_type_info:find_function(TypeInfo, diamond_bound_fun, 1),
+    ?assertMatch(
+        #sp_function_spec{
+            args = [
+                #sp_tuple{
+                    fields = [
+                        #sp_simple_type{type = integer},
+                        #sp_simple_type{type = integer}
+                    ]
+                }
+            ],
+            return = #sp_simple_type{type = integer}
+        },
+        DiamondSpec
+    ),
+    {ok, [PartialSpec]} = spectra_type_info:find_function(
+        TypeInfo, unconstrained_and_bound_fun, 2
+    ),
+    ?assertMatch(
+        #sp_function_spec{
+            args = [#sp_simple_type{type = integer}, #sp_var{name = 'Y'}],
+            return = #sp_tuple{
+                fields = [#sp_simple_type{type = integer}, #sp_var{name = 'Y'}]
+            }
+        },
+        PartialSpec
+    ).
+
+bounded_fun_cyclic_constraints_terminate_test() ->
+    Code =
+        "-module(cyclic_bound_fun_mod).\n"
+        "-spec direct(A) -> A when A :: [A].\n"
+        "-spec mutual(A) -> A when A :: B, B :: A.\n"
+        "-spec indirect(A) -> A when A :: {ok, B}, B :: [A].\n",
+    Forms = spectra_test_compile:parse_module(Code),
+    TypeInfo = spectra_abstract_code:types_in_forms(cyclic_bound_fun_mod, Forms),
+    {ok, [Direct]} = spectra_type_info:find_function(TypeInfo, direct, 1),
+    ?assertMatch(
+        #sp_function_spec{
+            args = [#sp_list{type = #sp_var{name = 'A'}}],
+            return = #sp_list{type = #sp_var{name = 'A'}}
+        },
+        Direct
+    ),
+    {ok, [Mutual]} = spectra_type_info:find_function(TypeInfo, mutual, 1),
+    ?assertMatch(
+        #sp_function_spec{
+            args = [#sp_var{name = 'A'}],
+            return = #sp_var{name = 'A'}
+        },
+        Mutual
+    ),
+    {ok, [Indirect]} = spectra_type_info:find_function(TypeInfo, indirect, 1),
+    ?assertMatch(
+        #sp_function_spec{
+            args = [
+                #sp_tuple{
+                    fields = [#sp_literal{value = ok}, #sp_list{type = #sp_var{name = 'A'}}]
+                }
+            ],
+            return = #sp_tuple{
+                fields = [#sp_literal{value = ok}, #sp_list{type = #sp_var{name = 'A'}}]
+            }
+        },
+        Indirect
     ).
