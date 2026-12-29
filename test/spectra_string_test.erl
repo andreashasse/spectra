@@ -28,6 +28,16 @@ resolve_type(TypeInfo, Name, Arity) ->
 -type my_literal_atom() :: hello.
 -type my_literal_integer() :: 42.
 -type my_literal_boolean() :: true.
+-type my_literal_false() :: false.
+-type union_with_map() :: #{a := integer()} | binary().
+-type my_nil() :: [].
+-type my_map() :: #{a := integer()}.
+-type my_list() :: [integer()].
+-type my_nonempty_list() :: nonempty_list(integer()).
+-type my_tuple() :: {integer(), binary()}.
+-type my_fun() :: fun((integer()) -> binary()).
+-type my_maybe_improper_list() :: maybe_improper_list(integer(), atom()).
+-type my_nonempty_improper_list() :: nonempty_improper_list(integer(), atom()).
 -type my_union() :: integer() | boolean().
 -type my_complex_union() :: 1 | 2 | true | false.
 -type my_var_integer() :: T :: integer().
@@ -308,7 +318,7 @@ literal_test() ->
     TypeInfo = spectra_abstract_code:types_in_module(?MODULE),
 
     %% Literal atom
-    AtomLiteral = #sp_literal{value = hello},
+    AtomLiteral = resolve_type(TypeInfo, my_literal_atom, 0),
     ?assertEqual({ok, hello}, spectra_test_util:from_string(TypeInfo, AtomLiteral, "hello")),
     ?assertMatch(
         {error, [#sp_error{type = type_mismatch}]},
@@ -324,7 +334,7 @@ literal_test() ->
     ),
 
     %% Literal integer
-    IntegerLiteral = #sp_literal{value = 42},
+    IntegerLiteral = resolve_type(TypeInfo, my_literal_integer, 0),
     ?assertEqual({ok, 42}, spectra_test_util:from_string(TypeInfo, IntegerLiteral, "42")),
     ?assertMatch(
         {error, [#sp_error{type = type_mismatch}]},
@@ -336,7 +346,7 @@ literal_test() ->
     ),
 
     %% Literal boolean
-    BooleanLiteral = #sp_literal{value = true},
+    BooleanLiteral = resolve_type(TypeInfo, my_literal_boolean, 0),
     ?assertEqual({ok, true}, spectra_test_util:from_string(TypeInfo, BooleanLiteral, "true")),
     ?assertMatch(
         {error, [#sp_error{type = type_mismatch}]},
@@ -354,8 +364,7 @@ union_test() ->
     TypeInfo = spectra_abstract_code:types_in_module(?MODULE),
 
     %% Simple union: integer | boolean
-    Union =
-        #sp_union{types = [#sp_simple_type{type = integer}, #sp_simple_type{type = boolean}]},
+    Union = resolve_type(TypeInfo, my_union, 0),
     ?assertEqual({ok, 42}, spectra_test_util:from_string(TypeInfo, Union, "42")),
     ?assertEqual({ok, true}, spectra_test_util:from_string(TypeInfo, Union, "true")),
     ?assertEqual({ok, false}, spectra_test_util:from_string(TypeInfo, Union, "false")),
@@ -365,16 +374,7 @@ union_test() ->
     ),
 
     %% Complex union with literals: 1 | 2 | true | false
-    ComplexUnion =
-        #sp_union{
-            types =
-                [
-                    #sp_literal{value = 1},
-                    #sp_literal{value = 2},
-                    #sp_literal{value = true},
-                    #sp_literal{value = false}
-                ]
-        },
+    ComplexUnion = resolve_type(TypeInfo, my_complex_union, 0),
     ?assertEqual({ok, 1}, spectra_test_util:from_string(TypeInfo, ComplexUnion, "1")),
     ?assertEqual({ok, 2}, spectra_test_util:from_string(TypeInfo, ComplexUnion, "2")),
     ?assertEqual({ok, true}, spectra_test_util:from_string(TypeInfo, ComplexUnion, "true")),
@@ -516,10 +516,10 @@ unsupported_test() ->
         spectra_test_util:from_string(TypeInfo, #sp_simple_type{type = none}, "test")
     ),
 
-    %% Unknown type should give type mismatch error
+    %% Composite types should raise type_not_supported
     UnknownType = #sp_tuple{fields = any},
-    ?assertMatch(
-        {error, [#sp_error{type = type_mismatch}]},
+    ?assertError(
+        {type_not_supported, UnknownType},
         spectra_test_util:from_string(TypeInfo, UnknownType, "test")
     ),
 
@@ -839,7 +839,7 @@ to_string_literal_test() ->
     TypeInfo = spectra_abstract_code:types_in_module(?MODULE),
 
     %% Literal atom
-    AtomLiteral = #sp_literal{value = hello},
+    AtomLiteral = resolve_type(TypeInfo, my_literal_atom, 0),
     ?assertEqual({ok, "hello"}, spectra_test_util:to_string(TypeInfo, AtomLiteral, hello)),
     ?assertMatch(
         {error, [#sp_error{type = type_mismatch}]},
@@ -847,7 +847,7 @@ to_string_literal_test() ->
     ),
 
     %% Literal integer
-    IntegerLiteral = #sp_literal{value = 42},
+    IntegerLiteral = resolve_type(TypeInfo, my_literal_integer, 0),
     ?assertEqual({ok, "42"}, spectra_test_util:to_string(TypeInfo, IntegerLiteral, 42)),
     ?assertMatch(
         {error, [#sp_error{type = type_mismatch}]},
@@ -855,7 +855,7 @@ to_string_literal_test() ->
     ),
 
     %% Literal boolean
-    BooleanLiteralTrue = #sp_literal{value = true},
+    BooleanLiteralTrue = resolve_type(TypeInfo, my_literal_boolean, 0),
     ?assertEqual(
         {ok, "true"},
         spectra_test_util:to_string(TypeInfo, BooleanLiteralTrue, true)
@@ -865,7 +865,7 @@ to_string_literal_test() ->
         spectra_test_util:to_string(TypeInfo, BooleanLiteralTrue, false)
     ),
 
-    BooleanLiteralFalse = #sp_literal{value = false},
+    BooleanLiteralFalse = resolve_type(TypeInfo, my_literal_false, 0),
     ?assertEqual(
         {ok, "false"},
         spectra_test_util:to_string(TypeInfo, BooleanLiteralFalse, false)
@@ -882,8 +882,7 @@ to_string_union_test() ->
     TypeInfo = spectra_abstract_code:types_in_module(?MODULE),
 
     %% Simple union: integer | boolean
-    Union =
-        #sp_union{types = [#sp_simple_type{type = integer}, #sp_simple_type{type = boolean}]},
+    Union = resolve_type(TypeInfo, my_union, 0),
     ?assertEqual({ok, "42"}, spectra_test_util:to_string(TypeInfo, Union, 42)),
     ?assertEqual({ok, "true"}, spectra_test_util:to_string(TypeInfo, Union, true)),
     ?assertEqual({ok, "false"}, spectra_test_util:to_string(TypeInfo, Union, false)),
@@ -893,16 +892,7 @@ to_string_union_test() ->
     ),
 
     %% Complex union with literals: 1 | 2 | true | false
-    ComplexUnion =
-        #sp_union{
-            types =
-                [
-                    #sp_literal{value = 1},
-                    #sp_literal{value = 2},
-                    #sp_literal{value = true},
-                    #sp_literal{value = false}
-                ]
-        },
+    ComplexUnion = resolve_type(TypeInfo, my_complex_union, 0),
     ?assertEqual({ok, "1"}, spectra_test_util:to_string(TypeInfo, ComplexUnion, 1)),
     ?assertEqual({ok, "2"}, spectra_test_util:to_string(TypeInfo, ComplexUnion, 2)),
     ?assertEqual({ok, "true"}, spectra_test_util:to_string(TypeInfo, ComplexUnion, true)),
@@ -1059,10 +1049,10 @@ to_string_unsupported_test() ->
         spectra_test_util:to_string(TypeInfo, #sp_simple_type{type = none}, test)
     ),
 
-    %% Unknown type should give type mismatch error
+    %% Composite types should raise type_not_supported
     UnknownType = #sp_tuple{fields = any},
-    ?assertMatch(
-        {error, [#sp_error{type = type_mismatch}]},
+    ?assertError(
+        {type_not_supported, UnknownType},
         spectra_test_util:to_string(TypeInfo, UnknownType, some_value)
     ),
 
@@ -1265,4 +1255,121 @@ string_type_invalid_unicode_rejected_test() ->
     ?assertMatch(
         {error, [#sp_error{}]},
         spectra_test_util:to_string(TypeInfo, #sp_simple_type{type = string}, InvalidIolist)
+    ).
+
+string_literal_error_shape_test() ->
+    ?assertMatch(
+        {
+            {ok, 42},
+            {error, [
+                #sp_error{
+                    type = type_mismatch,
+                    ctx = #{type := #sp_literal{value = hello}, value := "world"}
+                }
+            ]},
+            {error, [
+                #sp_error{
+                    type = type_mismatch,
+                    ctx = #{
+                        type := #sp_literal{value = hello},
+                        value := "non_existing_atom_str_literal_xyz"
+                    }
+                }
+            ]},
+            {error, [
+                #sp_error{
+                    type = type_mismatch,
+                    ctx = #{type := #sp_literal{value = true}, value := "false"}
+                }
+            ]},
+            {error, [
+                #sp_error{
+                    type = type_mismatch,
+                    ctx = #{type := #sp_literal{value = true}, value := "True"}
+                }
+            ]},
+            {error, [
+                #sp_error{
+                    type = type_mismatch,
+                    ctx = #{type := #sp_literal{value = 42}, value := "43"}
+                }
+            ]},
+            {error, [
+                #sp_error{
+                    type = type_mismatch,
+                    ctx = #{type := #sp_literal{value = 42}, value := "not_a_number"}
+                }
+            ]},
+            {error, [
+                #sp_error{
+                    type = type_mismatch,
+                    ctx = #{type := #sp_literal{value = []}, value := "[]"}
+                }
+            ]},
+            {error, [
+                #sp_error{
+                    type = type_mismatch,
+                    ctx = #{type := #sp_literal{value = hello}, value := world}
+                }
+            ]},
+            {error, [
+                #sp_error{
+                    type = type_mismatch,
+                    ctx = #{type := #sp_literal{value = 42}, value := 43}
+                }
+            ]},
+            {error, [
+                #sp_error{
+                    type = type_mismatch,
+                    ctx = #{type := #sp_literal{value = []}, value := []}
+                }
+            ]}
+        },
+        {
+            spectra:decode(string, ?MODULE, my_literal_integer, "+42"),
+            spectra:decode(string, ?MODULE, my_literal_atom, "world"),
+            spectra:decode(string, ?MODULE, my_literal_atom, "non_existing_atom_str_literal_xyz"),
+            spectra:decode(string, ?MODULE, my_literal_boolean, "false"),
+            spectra:decode(string, ?MODULE, my_literal_boolean, "True"),
+            spectra:decode(string, ?MODULE, my_literal_integer, "43"),
+            spectra:decode(string, ?MODULE, my_literal_integer, "not_a_number"),
+            spectra:decode(string, ?MODULE, my_nil, "[]"),
+            spectra:encode(string, ?MODULE, my_literal_atom, world),
+            spectra:encode(string, ?MODULE, my_literal_integer, 43),
+            spectra:encode(string, ?MODULE, my_nil, [])
+        }
+    ).
+
+string_unsupported_composite_types_test() ->
+    Types = [
+        my_map,
+        my_list,
+        my_nonempty_list,
+        my_tuple,
+        my_fun,
+        my_maybe_improper_list,
+        my_nonempty_improper_list
+    ],
+    lists:foreach(
+        fun(TypeName) ->
+            ?assertError(
+                {type_not_supported, _},
+                spectra:decode(string, ?MODULE, TypeName, "test")
+            ),
+            ?assertError(
+                {type_not_supported, _},
+                spectra:encode(string, ?MODULE, TypeName, test)
+            )
+        end,
+        Types
+    ).
+
+string_union_with_composite_branch_raises_test() ->
+    ?assertError(
+        {type_not_supported, _},
+        spectra:decode(string, ?MODULE, union_with_map, "x")
+    ),
+    ?assertError(
+        {type_not_supported, _},
+        spectra:encode(string, ?MODULE, union_with_map, <<"x">>)
     ).

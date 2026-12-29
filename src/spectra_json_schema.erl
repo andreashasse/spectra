@@ -988,7 +988,9 @@ do_to_schema(
     expand_maybe_codec_ref(
         TypeInfo, Module, TypeRef, UserTypeRef, RefKey, {Module, TypeRef}, Config, State, fun(St) ->
             Type = spectra_type_info:get_type(TypeInfo, N, Arity),
-            TypeWithoutVars0 = spectra_util:apply_args(TypeInfo, Type, Args),
+            TypeWithoutVars0 = spectra_type:propagate_params(
+                UserTypeRef, spectra_util:apply_args(TypeInfo, Type, Args)
+            ),
             TypeWithoutVars = spectra_abstract_code:apply_ref_meta(TypeWithoutVars0, Meta),
             to_schema_for_sp_type(TypeInfo, TypeWithoutVars, Config, St)
         end
@@ -1298,7 +1300,7 @@ list_item_schema(TypeInfo, ItemType, Config, State) ->
         inside_container = State#schema_state.inside_container
     },
     ItemSchema = unwrap_schema(RawSchema, ItemType),
-    case spectra_type:can_be_missing(TypeInfo, ItemType) of
+    case spectra_type:can_be_missing(TypeInfo, ItemType, Config) of
         {true, _} -> {allow_null(ItemSchema), State3};
         false -> {ItemSchema, State3}
     end.
@@ -1535,7 +1537,7 @@ process_map_fields(
     Config,
     State
 ) ->
-    Missing = spectra_type:can_be_missing(TypeInfo, FieldType),
+    Missing = spectra_type:can_be_missing(TypeInfo, FieldType, Config),
     {FieldSchema, State1} = field_schema(TypeInfo, FieldType, Missing, Config, State),
     NewProperties = Properties#{BinaryName => FieldSchema},
     %% Optional (`=>`) fields are never required: the encoder leaves an absent
@@ -1564,7 +1566,7 @@ process_map_fields(
         true ->
             {RawKeySchema, State1} = do_to_schema(TypeInfo, KeyType, Config, State),
             KeySchema = unwrap_schema(RawKeySchema, KeyType),
-            Missing = spectra_type:can_be_missing(TypeInfo, ValType),
+            Missing = spectra_type:can_be_missing(TypeInfo, ValType, Config),
             {ValueSchema, State2} = field_schema(TypeInfo, ValType, Missing, Config, State1),
             process_map_fields(
                 TypeInfo,
@@ -1633,7 +1635,7 @@ process_record_fields(
     Config,
     State
 ) ->
-    Missing = spectra_type:can_be_missing(TypeInfo, FieldType),
+    Missing = spectra_type:can_be_missing(TypeInfo, FieldType, Config),
     {FieldSchema, State1} = field_schema(TypeInfo, FieldType, Missing, Config, State),
     NewProperties = Properties#{BinaryName => FieldSchema},
     NewRequired =

@@ -731,3 +731,254 @@ nested_binary_map_invalid_utf8_reports_location_test() ->
         ]},
         spectra:encode(json, string_constraints_module, binary_map, #{text => <<255>>})
     ).
+
+%% -----------------------------------------------------------------------
+%% binary_string & string formats — string constraints enforcement
+%% -----------------------------------------------------------------------
+
+binary_string_constraints_test() ->
+    FamilyBin = <<"👨‍👩‍👧‍👦"/utf8>>,
+    ?assertMatch(
+        {
+            {ok, <<"hello">>},
+            {ok, <<"hello">>},
+            {error, [#sp_error{type = type_mismatch, ctx = #{pattern := <<"^[a-z]+$">>}}]},
+            {error, [#sp_error{type = type_mismatch, ctx = #{pattern := <<"^[a-z]+$">>}}]},
+            {ok, <<"abc">>},
+            {ok, <<"abc">>},
+            {error, [#sp_error{type = type_mismatch, ctx = #{min_length := 2}}]},
+            {error, [#sp_error{type = type_mismatch, ctx = #{min_length := 2}}]},
+            {error, [#sp_error{type = type_mismatch, ctx = #{max_length := 5}}]},
+            {error, [#sp_error{type = type_mismatch, ctx = #{max_length := 5}}]},
+            {ok, <<"not-a-date">>},
+            {ok, <<"not-a-date">>},
+            {ok, <<"abc">>},
+            {ok, <<"abc">>},
+            {error, [#sp_error{type = type_mismatch, ctx = #{min_length := 2}}]},
+            {error, [#sp_error{type = type_mismatch, ctx = #{min_length := 2}}]},
+            {ok, <<"abc">>},
+            {ok, <<"abc">>},
+            {error, [#sp_error{type = type_mismatch, ctx = #{min_length := 2}}]},
+            {error, [#sp_error{type = type_mismatch, ctx = #{min_length := 2}}]},
+            {ok, <<"hello">>},
+            {ok, <<"hello">>},
+            {error, [#sp_error{type = type_mismatch, ctx = #{pattern := <<"^[a-z]+$">>}}]},
+            {error, [#sp_error{type = type_mismatch, ctx = #{pattern := <<"^[a-z]+$">>}}]},
+            {ok, <<"é"/utf8>>},
+            {ok, <<"é"/utf8>>},
+            {ok, FamilyBin},
+            {ok, FamilyBin},
+            {error, [#sp_error{type = type_mismatch, ctx = #{message := <<"invalid utf8">>}}]},
+            {error, [#sp_error{type = type_mismatch, ctx = #{message := <<"invalid utf8">>}}]}
+        },
+        {
+            spectra:decode(binary_string, string_constraints_module, lowercase_binary, <<"hello">>),
+            spectra:encode(binary_string, string_constraints_module, lowercase_binary, <<"hello">>),
+            spectra:decode(binary_string, string_constraints_module, lowercase_binary, <<"Hello">>),
+            spectra:encode(binary_string, string_constraints_module, lowercase_binary, <<"Hello">>),
+            spectra:decode(binary_string, string_constraints_module, bounded_binary, <<"abc">>),
+            spectra:encode(binary_string, string_constraints_module, bounded_binary, <<"abc">>),
+            spectra:decode(binary_string, string_constraints_module, bounded_binary, <<"a">>),
+            spectra:encode(binary_string, string_constraints_module, bounded_binary, <<"a">>),
+            spectra:decode(binary_string, string_constraints_module, bounded_binary, <<"toolong">>),
+            spectra:encode(binary_string, string_constraints_module, bounded_binary, <<"toolong">>),
+            spectra:decode(binary_string, string_constraints_module, date_binary, <<"not-a-date">>),
+            spectra:encode(binary_string, string_constraints_module, date_binary, <<"not-a-date">>),
+            spectra:decode(binary_string, string_constraints_module, bounded_local, <<"abc">>),
+            spectra:encode(binary_string, string_constraints_module, bounded_local, <<"abc">>),
+            spectra:decode(binary_string, string_constraints_module, bounded_local, <<"a">>),
+            spectra:encode(binary_string, string_constraints_module, bounded_local, <<"a">>),
+            spectra:decode(binary_string, string_constraints_module, bounded_remote, <<"abc">>),
+            spectra:encode(binary_string, string_constraints_module, bounded_remote, <<"abc">>),
+            spectra:decode(binary_string, string_constraints_module, bounded_remote, <<"a">>),
+            spectra:encode(binary_string, string_constraints_module, bounded_remote, <<"a">>),
+            spectra:decode(binary_string, string_constraints_module, pattern_remote, <<"hello">>),
+            spectra:encode(binary_string, string_constraints_module, pattern_remote, <<"hello">>),
+            spectra:decode(binary_string, string_constraints_module, pattern_remote, <<"Hello">>),
+            spectra:encode(binary_string, string_constraints_module, pattern_remote, <<"Hello">>),
+            spectra:decode(
+                binary_string, string_constraints_module, single_codepoint_binary, <<"é"/utf8>>
+            ),
+            spectra:encode(
+                binary_string, string_constraints_module, single_codepoint_binary, <<"é"/utf8>>
+            ),
+            spectra:decode(
+                binary_string, string_constraints_module, exact_seven_binary, FamilyBin
+            ),
+            spectra:encode(
+                binary_string, string_constraints_module, exact_seven_binary, FamilyBin
+            ),
+            spectra:decode(binary_string, string_constraints_module, bounded_binary, <<255, 255>>),
+            spectra:encode(binary_string, string_constraints_module, bounded_binary, <<255, 255>>)
+        }
+    ),
+    ?assertError(
+        {invalid_string_pattern, <<"[invalid">>, _},
+        spectra:decode(
+            binary_string, string_constraints_module, invalid_pattern_binary, <<"anything">>
+        )
+    ),
+    ?assertError(
+        {invalid_string_pattern, <<"[invalid">>, _},
+        spectra:encode(
+            binary_string, string_constraints_module, invalid_pattern_binary, <<"anything">>
+        )
+    ).
+
+string_format_constraints_test() ->
+    FamilyStr = [16#1F468, 16#200D, 16#1F469, 16#200D, 16#1F467, 16#200D, 16#1F466],
+    FamilyBin = <<"👨‍👩‍👧‍👦"/utf8>>,
+    ?assertMatch(
+        {
+            {ok, <<"hello">>},
+            {ok, "hello"},
+            {error, [#sp_error{type = type_mismatch, ctx = #{pattern := <<"^[a-z]+$">>}}]},
+            {error, [#sp_error{type = type_mismatch, ctx = #{pattern := <<"^[a-z]+$">>}}]},
+            {ok, <<"abc">>},
+            {ok, "abc"},
+            {error, [#sp_error{type = type_mismatch, ctx = #{min_length := 2}}]},
+            {error, [#sp_error{type = type_mismatch, ctx = #{min_length := 2}}]},
+            {error, [#sp_error{type = type_mismatch, ctx = #{max_length := 5}}]},
+            {error, [#sp_error{type = type_mismatch, ctx = #{max_length := 5}}]},
+            {ok, <<"not-a-date">>},
+            {ok, "not-a-date"},
+            {ok, <<"abc">>},
+            {ok, "abc"},
+            {error, [#sp_error{type = type_mismatch, ctx = #{min_length := 2}}]},
+            {error, [#sp_error{type = type_mismatch, ctx = #{min_length := 2}}]},
+            {ok, <<"abc">>},
+            {ok, "abc"},
+            {error, [#sp_error{type = type_mismatch, ctx = #{min_length := 2}}]},
+            {error, [#sp_error{type = type_mismatch, ctx = #{min_length := 2}}]},
+            {ok, <<"hello">>},
+            {ok, "hello"},
+            {error, [#sp_error{type = type_mismatch, ctx = #{pattern := <<"^[a-z]+$">>}}]},
+            {error, [#sp_error{type = type_mismatch, ctx = #{pattern := <<"^[a-z]+$">>}}]},
+            {ok, "123"},
+            {ok, "123"},
+            {error, [#sp_error{type = type_mismatch, ctx = #{pattern := <<"^\\d+$">>}}]},
+            {error, [#sp_error{type = type_mismatch, ctx = #{pattern := <<"^\\d+$">>}}]},
+            {ok, [16#E9]},
+            {ok, [16#E9]},
+            {ok, FamilyStr},
+            {ok, FamilyStr},
+            {error, [#sp_error{type = type_mismatch, ctx = #{reason := invalid_utf8}}]}
+        },
+        {
+            spectra:decode(string, string_constraints_module, lowercase_binary, "hello"),
+            spectra:encode(string, string_constraints_module, lowercase_binary, <<"hello">>),
+            spectra:decode(string, string_constraints_module, lowercase_binary, "Hello"),
+            spectra:encode(string, string_constraints_module, lowercase_binary, <<"Hello">>),
+            spectra:decode(string, string_constraints_module, bounded_binary, "abc"),
+            spectra:encode(string, string_constraints_module, bounded_binary, <<"abc">>),
+            spectra:decode(string, string_constraints_module, bounded_binary, "a"),
+            spectra:encode(string, string_constraints_module, bounded_binary, <<"a">>),
+            spectra:decode(string, string_constraints_module, bounded_binary, "toolong"),
+            spectra:encode(string, string_constraints_module, bounded_binary, <<"toolong">>),
+            spectra:decode(string, string_constraints_module, date_binary, "not-a-date"),
+            spectra:encode(string, string_constraints_module, date_binary, <<"not-a-date">>),
+            spectra:decode(string, string_constraints_module, bounded_local, "abc"),
+            spectra:encode(string, string_constraints_module, bounded_local, <<"abc">>),
+            spectra:decode(string, string_constraints_module, bounded_local, "a"),
+            spectra:encode(string, string_constraints_module, bounded_local, <<"a">>),
+            spectra:decode(string, string_constraints_module, bounded_remote, "abc"),
+            spectra:encode(string, string_constraints_module, bounded_remote, <<"abc">>),
+            spectra:decode(string, string_constraints_module, bounded_remote, "a"),
+            spectra:encode(string, string_constraints_module, bounded_remote, <<"a">>),
+            spectra:decode(string, string_constraints_module, pattern_remote, "hello"),
+            spectra:encode(string, string_constraints_module, pattern_remote, <<"hello">>),
+            spectra:decode(string, string_constraints_module, pattern_remote, "Hello"),
+            spectra:encode(string, string_constraints_module, pattern_remote, <<"Hello">>),
+            spectra:decode(string, string_constraints_module, digit_string, "123"),
+            spectra:encode(string, string_constraints_module, digit_string, "123"),
+            spectra:decode(string, string_constraints_module, digit_string, "abc"),
+            spectra:encode(string, string_constraints_module, digit_string, "abc"),
+            spectra:decode(string, string_constraints_module, single_codepoint_string, [16#E9]),
+            spectra:encode(string, string_constraints_module, single_codepoint_string, [16#E9]),
+            spectra:decode(string, string_constraints_module, exact_seven_string, FamilyStr),
+            spectra:encode(string, string_constraints_module, exact_seven_string, FamilyStr),
+            spectra:encode(string, string_constraints_module, bounded_binary, <<255, 255>>)
+        }
+    ),
+    ?assertMatch(
+        {ok, FamilyBin},
+        spectra:decode(string, string_constraints_module, exact_seven_binary, FamilyStr)
+    ),
+    ?assertError(
+        {invalid_string_pattern, <<"[invalid">>, _},
+        spectra:decode(string, string_constraints_module, invalid_pattern_binary, "anything")
+    ),
+    ?assertError(
+        {invalid_string_pattern, <<"[invalid">>, _},
+        spectra:encode(string, string_constraints_module, invalid_pattern_binary, <<"anything">>)
+    ).
+
+%% -----------------------------------------------------------------------
+%% Local alias propagation in JSON and JSON Schema (H3)
+%% -----------------------------------------------------------------------
+
+local_alias_constraints_json_and_schema_test() ->
+    ?assertMatch(
+        {
+            #{type := <<"string">>, minLength := 2, maxLength := 5},
+            {ok, <<"abc">>},
+            {error, [#sp_error{type = type_mismatch, ctx = #{min_length := 2}}]},
+            {error, [#sp_error{type = type_mismatch, ctx = #{max_length := 5}}]},
+            {ok, <<"abc">>},
+            {error, [#sp_error{type = type_mismatch, ctx = #{min_length := 2}}]},
+            {error, [#sp_error{type = type_mismatch, ctx = #{max_length := 5}}]}
+        },
+        {
+            spectra:schema(json_schema, string_constraints_module, bounded_local, [pre_encoded]),
+            spectra:decode(json, string_constraints_module, bounded_local, <<"abc">>, [
+                pre_decoded
+            ]),
+            spectra:decode(json, string_constraints_module, bounded_local, <<"a">>, [pre_decoded]),
+            spectra:decode(json, string_constraints_module, bounded_local, <<"toolong">>, [
+                pre_decoded
+            ]),
+            spectra:encode(json, string_constraints_module, bounded_local, <<"abc">>, [
+                pre_encoded
+            ]),
+            spectra:encode(json, string_constraints_module, bounded_local, <<"a">>, [pre_encoded]),
+            spectra:encode(json, string_constraints_module, bounded_local, <<"toolong">>, [
+                pre_encoded
+            ])
+        }
+    ).
+
+%% -----------------------------------------------------------------------
+%% Invalid/improper/nested lists return type_mismatch instead of crashing (M1)
+%% -----------------------------------------------------------------------
+
+invalid_string_lists_return_error_test() ->
+    ?assertMatch(
+        {
+            {error, [#sp_error{type = type_mismatch}]},
+            {error, [#sp_error{type = type_mismatch}]},
+            {error, [#sp_error{type = type_mismatch}]},
+            {error, [#sp_error{type = type_mismatch}]},
+            {error, [#sp_error{type = type_mismatch, ctx = #{min_length := 2}}]},
+            {ok, "ab"},
+            {error, [#sp_error{type = type_mismatch}]},
+            {error, [#sp_error{type = type_mismatch}]},
+            {error, [#sp_error{type = type_mismatch}]},
+            {error, [#sp_error{type = type_mismatch}]},
+            {error, [#sp_error{type = type_mismatch}]},
+            {error, [#sp_error{type = type_mismatch}]}
+        },
+        {
+            spectra:decode(string, string_constraints_module, bounded_string, [$a | $b]),
+            spectra:encode(string, string_constraints_module, bounded_string, [$a | $b]),
+            spectra:decode(string, string_constraints_module, digit_string, [foo]),
+            spectra:encode(string, string_constraints_module, digit_string, [foo]),
+            spectra:decode(string, string_constraints_module, bounded_string, ["a"]),
+            spectra:decode(string, string_constraints_module, bounded_string, ["ab"]),
+            spectra:decode(string, string_constraints_module, plain_nonempty_binary, [""]),
+            spectra:encode(binary_string, string_constraints_module, bounded_string, [$a | $b]),
+            spectra:encode(binary_string, string_constraints_module, bounded_string, [foo]),
+            spectra:decode(string, spectra_string_test, my_nonempty_string, [""]),
+            spectra:encode(string, spectra_string_test, my_nonempty_string, [""]),
+            spectra:encode(binary_string, spectra_string_test, my_nonempty_string, [""])
+        }
+    ).

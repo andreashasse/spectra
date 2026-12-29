@@ -225,21 +225,16 @@ Accepts an options list. Supported options:
     Options :: [decode_option()]
 ) ->
     {ok, dynamic()} | {error, [error()]}.
-decode(Format, Module, TypeOrRef, Data, Options) when is_atom(Module) ->
+decode(Format, ModuleOrTypeInfo, TypeOrRef, Data, Options) ->
     Config = get_config(),
-    TypeInfo = spectra_module_types:get(Module, Config),
-    try
+    spectra_module_types:with_local_cache(Config, fun() ->
+        TypeInfo =
+            case is_atom(ModuleOrTypeInfo) of
+                true -> spectra_module_types:get(ModuleOrTypeInfo, Config);
+                false -> ModuleOrTypeInfo
+            end,
         do_decode(Format, TypeInfo, TypeOrRef, Data, Options, Config)
-    after
-        maybe_clear_local_cache(Config)
-    end;
-decode(Format, TypeInfo, TypeOrRef, Data, Options) ->
-    Config = get_config(),
-    try
-        do_decode(Format, TypeInfo, TypeOrRef, Data, Options, Config)
-    after
-        maybe_clear_local_cache(Config)
-    end.
+    end).
 
 -spec do_decode(
     Format :: atom(),
@@ -405,16 +400,14 @@ encode(Format, ModuleOrTypeinfo, TypeOrRef, Data, Options) ->
                 %% can hold personal data, does not end up in logged stack traces.
                 erlang:error(badarg, none, [{error_info, #{module => ?MODULE, cause => Cause}}])
         end,
-    try
+    spectra_module_types:with_local_cache(Config, fun() ->
         TypeInfo =
             case is_atom(ModuleOrTypeinfo) of
                 true -> spectra_module_types:get(ModuleOrTypeinfo, Config);
                 false -> ModuleOrTypeinfo
             end,
         do_encode(Format, TypeInfo, TypeOrRef, Data, Options, Config)
-    after
-        maybe_clear_local_cache(Config)
-    end.
+    end).
 
 -spec encode_config(sp_config(), [encode_option()]) ->
     {ok, sp_config()} | {error, {nil_fields, term()}}.
@@ -559,21 +552,16 @@ Accepts an options list. Supported options:
     Options :: [schema_option()]
 ) ->
     iodata() | dynamic().
-schema(Format, Module, TypeOrRef, Options) when is_atom(Module) ->
+schema(Format, ModuleOrTypeInfo, TypeOrRef, Options) ->
     Config = get_config(),
-    TypeInfo = spectra_module_types:get(Module, Config),
-    try
+    spectra_module_types:with_local_cache(Config, fun() ->
+        TypeInfo =
+            case is_atom(ModuleOrTypeInfo) of
+                true -> spectra_module_types:get(ModuleOrTypeInfo, Config);
+                false -> ModuleOrTypeInfo
+            end,
         do_schema(Format, TypeInfo, TypeOrRef, Options, Config)
-    after
-        maybe_clear_local_cache(Config)
-    end;
-schema(Format, TypeInfo, TypeOrRef, Options) ->
-    Config = get_config(),
-    try
-        do_schema(Format, TypeInfo, TypeOrRef, Options, Config)
-    after
-        maybe_clear_local_cache(Config)
-    end.
+    end).
 
 -spec resolve_type_ref(type_info(), sp_type_reference()) -> sp_type().
 resolve_type_ref(TypeInfo, {type, TypeName, TypeArity}) ->
@@ -749,12 +737,6 @@ format_cause({nil_fields, omit_with_null_setting}) ->
     >>;
 format_cause({nil_fields, {invalid_option, Value}}) ->
     io_lib:format("the nil_fields option must be null or omit, got: ~tp", [Value]).
-
--spec maybe_clear_local_cache(sp_config()) -> ok.
-maybe_clear_local_cache(#sp_config{module_types_cache = local}) ->
-    spectra_module_types:clear_local();
-maybe_clear_local_cache(_) ->
-    ok.
 
 json_decode(Binary) ->
     try

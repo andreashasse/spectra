@@ -850,7 +850,7 @@ to_openapi(MetaData, Endpoints, Webhooks, Options) when
 ->
     Config = spectra:get_config(),
     ok = check_webhook_nil_fields(Webhooks, Config),
-    try
+    spectra_module_types:with_local_cache(Config, fun() ->
         {ValueRefs, NullRefs, ParameterRefs} = collect_schema_refs(Endpoints ++ Webhooks, Config),
         MixedRefs = [Ref || Ref <- NullRefs, lists:member(Ref, ValueRefs)],
         NullOnlyRefs = NullRefs -- MixedRefs,
@@ -914,9 +914,7 @@ to_openapi(MetaData, Endpoints, Webhooks, Options) when
         WithServers = copy_if_present(servers, MetaData, WithWebhooks),
         OpenAPISpec = copy_if_present(security, MetaData, WithServers),
         spectra:encode(json, ?MODULE, {type, openapi_spec, 0}, OpenAPISpec, Options)
-    after
-        spectra_module_types:clear_local()
-    end.
+    end).
 
 -spec check_webhook_nil_fields([webhook_spec()], spectra:sp_config()) -> ok.
 check_webhook_nil_fields(Webhooks, #sp_config{nil_fields = omit}) ->
