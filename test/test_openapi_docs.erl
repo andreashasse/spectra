@@ -34,6 +34,36 @@
 -spectra(#{description => <<"A documented alias">>}).
 -type documented_alias() :: user_id().
 
+-spectra(#{
+    title => <<"Base Title">>,
+    description => <<"Base description">>,
+    deprecated => true
+}).
+-type base_documented() :: pos_integer().
+
+-spectra(#{title => <<"Override Title">>}).
+-type title_only_override() :: base_documented().
+
+-spectra(#{title => <<"Local Tag">>}).
+-type local_tag() :: inline_doc_remote_helper:tag().
+
+-spectra(#{
+    description => <<"Documented rec description">>,
+    deprecated => true
+}).
+-record(documented_rec, {id :: pos_integer()}).
+
+-type documented_rec_alias() :: #documented_rec{}.
+
+-spectra(#{title => <<"Custom Rec Title">>}).
+-type titled_rec_alias() :: #documented_rec{}.
+
+-spectra(#{description => <<"Middle description">>}).
+-type middle_override() :: base_documented().
+
+-spectra(#{title => <<"Leaf Title">>}).
+-type leaf_override() :: middle_override().
+
 user_examples() ->
     [
         #user{id = 1, name = <<"Alice">>},
@@ -240,3 +270,147 @@ openapi_includes_documentation_test() ->
         },
         OpenAPISpec
     ).
+
+openapi_partial_override_parameter_and_header_test() ->
+    Spec = endpoint_with_param_and_header({type, title_only_override, 0}),
+    {Param, Header} = extract_param_and_header(Spec),
+    Expected = #{
+        <<"description">> => <<"Base description">>,
+        <<"deprecated">> => true,
+        <<"schema">> => #{type => <<"integer">>, minimum => 1, title => <<"Override Title">>}
+    },
+    ?assertEqual(
+        {Expected, Expected},
+        {maps:with([<<"description">>, <<"deprecated">>, <<"schema">>], Param), Header}
+    ),
+    assert_valid_openapi(Spec).
+
+openapi_partial_override_request_body_test() ->
+    Endpoint = spectra_openapi:add_response(
+        spectra_openapi:with_request_body(
+            spectra_openapi:endpoint(post, <<"/items">>), ?MODULE, {type, title_only_override, 0}
+        ),
+        spectra_openapi:response(201, <<"Created">>)
+    ),
+    {ok, Spec} = spectra_openapi:endpoints_to_openapi(
+        #{title => <<"API">>, version => <<"1.0">>}, [Endpoint], [pre_encoded]
+    ),
+    ?assertMatch(
+        #{
+            <<"paths">> := #{
+                <<"/items">> := #{
+                    <<"post">> := #{
+                        <<"requestBody">> := #{
+                            <<"description">> := <<"Base description">>
+                        }
+                    }
+                }
+            }
+        },
+        Spec
+    ),
+    assert_valid_openapi(Spec).
+
+openapi_remote_partial_override_test() ->
+    Spec = endpoint_with_param_and_header({type, local_tag, 0}),
+    {Param, Header} = extract_param_and_header(Spec),
+    Expected = #{
+        <<"description">> => <<"A tag defined in another module">>,
+        <<"deprecated">> => true,
+        <<"schema">> => #{
+            type => <<"string">>,
+            title => <<"Local Tag">>,
+            examples => [<<"remote">>]
+        }
+    },
+    ?assertEqual(
+        {Expected, Expected},
+        {maps:with([<<"description">>, <<"deprecated">>, <<"schema">>], Param), Header}
+    ),
+    assert_valid_openapi(Spec).
+
+openapi_record_alias_inherits_and_merges_doc_test() ->
+    AliasSpec = endpoint_with_param_and_header({type, documented_rec_alias, 0}),
+    {AliasParam, AliasHeader} = extract_param_and_header(AliasSpec),
+    ExpectedAliasSchema = #{
+        type => <<"object">>,
+        properties => #{<<"id">> => #{type => <<"integer">>, minimum => 1}},
+        required => [<<"id">>]
+    },
+    ExpectedAlias = #{
+        <<"description">> => <<"Documented rec description">>,
+        <<"deprecated">> => true,
+        <<"schema">> => ExpectedAliasSchema
+    },
+    ?assertEqual(
+        {ExpectedAlias, ExpectedAlias},
+        {maps:with([<<"description">>, <<"deprecated">>, <<"schema">>], AliasParam), AliasHeader}
+    ),
+    assert_valid_openapi(AliasSpec),
+
+    TitledSpec = endpoint_with_param_and_header({type, titled_rec_alias, 0}),
+    {TitledParam, TitledHeader} = extract_param_and_header(TitledSpec),
+    ExpectedTitled = #{
+        <<"description">> => <<"Documented rec description">>,
+        <<"deprecated">> => true,
+        <<"schema">> => ExpectedAliasSchema#{title => <<"Custom Rec Title">>}
+    },
+    ?assertEqual(
+        {ExpectedTitled, ExpectedTitled},
+        {maps:with([<<"description">>, <<"deprecated">>, <<"schema">>], TitledParam), TitledHeader}
+    ),
+    assert_valid_openapi(TitledSpec).
+
+openapi_multihop_alias_doc_merge_test() ->
+    Spec = endpoint_with_param_and_header({type, leaf_override, 0}),
+    {Param, Header} = extract_param_and_header(Spec),
+    Expected = #{
+        <<"description">> => <<"Middle description">>,
+        <<"deprecated">> => true,
+        <<"schema">> => #{type => <<"integer">>, minimum => 1, title => <<"Leaf Title">>}
+    },
+    ?assertEqual(
+        {Expected, Expected},
+        {maps:with([<<"description">>, <<"deprecated">>, <<"schema">>], Param), Header}
+    ),
+    assert_valid_openapi(Spec).
+
+endpoint_with_param_and_header(Schema) ->
+    Response = spectra_openapi:response_with_header(
+        spectra_openapi:response(200, <<"OK">>),
+        <<"X-Item">>,
+        ?MODULE,
+        #{schema => Schema}
+    ),
+    Endpoint = spectra_openapi:add_response(
+        spectra_openapi:with_parameter(
+            spectra_openapi:endpoint(get, <<"/items/{id}">>),
+            ?MODULE,
+            #{name => <<"id">>, in => path, required => true, schema => Schema}
+        ),
+        Response
+    ),
+    {ok, Spec} = spectra_openapi:endpoints_to_openapi(
+        #{title => <<"API">>, version => <<"1.0">>}, [Endpoint], [pre_encoded]
+    ),
+    Spec.
+
+extract_param_and_header(Spec) ->
+    #{
+        <<"paths">> := #{
+            <<"/items/{id}">> := #{
+                <<"get">> := #{
+                    <<"parameters">> := [Param],
+                    <<"responses">> := #{<<"200">> := #{<<"headers">> := #{<<"X-Item">> := Header}}}
+                }
+            }
+        }
+    } = Spec,
+    {Param, Header}.
+
+assert_valid_openapi(OpenAPISpec) ->
+    case openapi_validator_helper:validate_openapi_3_1(OpenAPISpec) of
+        ok -> ok;
+        {skip, Reason} -> io:format("Skipping OpenAPI validation: ~ts~n", [Reason]);
+        {error, {validation_failed, Output}} -> erlang:error({openapi_validation_failed, Output})
+    end.
