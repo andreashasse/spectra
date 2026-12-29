@@ -682,8 +682,8 @@ try_codec_schema_with_state(TypeInfo, Module, TypeRef, TargetType, Config, State
         end
     end.
 
--spec hoist_external_defs(json_schema_object(), schema_state()) ->
-    {json_schema_object(), schema_state()}.
+-spec hoist_external_defs(dynamic(), schema_state()) ->
+    {dynamic(), schema_state()}.
 hoist_external_defs(Schema, State) when is_map(Schema) ->
     {ExtDefsAtom, Schema1} = take_defs_key('$defs', Schema),
     {ExtDefsBin, Schema2} = take_defs_key(<<"$defs">>, Schema1),
