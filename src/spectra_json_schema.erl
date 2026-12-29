@@ -323,16 +323,22 @@ can_be_json_key(
     TypeRef = {type, TypeName, TypeArity},
     Module = spectra_type_info:get_module(TypeInfo),
     case
-        spectra_codec:try_codec_schema(
-            json_schema, TypeInfo, Module, TypeRef, UserTypeRef, Config
+        codec_key_schema_class(
+            spectra_codec:try_codec_schema(
+                json_schema, TypeInfo, Module, TypeRef, UserTypeRef, Config
+            )
         )
     of
-        continue ->
+        string ->
+            true;
+        non_string ->
+            false;
+        unknown ->
             Type = spectra_type_info:get_type(TypeInfo, TypeName, TypeArity),
-            TypeWithoutVars = spectra_util:apply_args(TypeInfo, Type, TypeArgs),
-            can_be_json_key(TypeInfo, TypeWithoutVars, Config);
-        Schema ->
-            is_string_schema(Schema)
+            TypeResolved = spectra_type:propagate_params(
+                UserTypeRef, spectra_util:apply_args(TypeInfo, Type, TypeArgs)
+            ),
+            can_be_json_key(TypeInfo, TypeResolved, Config)
     end;
 can_be_json_key(
     TypeInfo,
@@ -341,43 +347,77 @@ can_be_json_key(
 ) ->
     TypeRef = {type, TypeName, TypeArity},
     case
-        spectra_codec:try_codec_schema(json_schema, TypeInfo, Module, TypeRef, RemoteRef, Config)
+        codec_key_schema_class(
+            spectra_codec:try_codec_schema(
+                json_schema, TypeInfo, Module, TypeRef, RemoteRef, Config
+            )
+        )
     of
-        continue ->
+        string ->
+            true;
+        non_string ->
+            false;
+        unknown ->
             RemoteTypeInfo = spectra_module_types:get(Module, Config),
             Type = spectra_type_info:get_type(RemoteTypeInfo, TypeName, TypeArity),
-            TypeWithoutVars = spectra_util:apply_args(RemoteTypeInfo, Type, Args),
-            can_be_json_key(RemoteTypeInfo, TypeWithoutVars, Config);
-        Schema ->
-            is_string_schema(Schema)
+            TypeResolved = spectra_type:propagate_params(
+                RemoteRef, spectra_util:apply_args(RemoteTypeInfo, Type, Args)
+            ),
+            can_be_json_key(RemoteTypeInfo, TypeResolved, Config)
     end;
 can_be_json_key(TypeInfo, #sp_rec_ref{record_name = RecordName} = RecordRef, Config) ->
     TypeRef = {record, RecordName},
     Module = spectra_type_info:get_module(TypeInfo),
-    case
+    codec_key_schema_class(
         spectra_codec:try_codec_schema(json_schema, TypeInfo, Module, TypeRef, RecordRef, Config)
-    of
-        continue ->
-            false;
-        Schema ->
-            is_string_schema(Schema)
-    end;
+    ) =:= string;
 can_be_json_key(_TypeInfo, _Type, _Config) ->
     false.
 
--spec is_string_schema(json_schema_object()) -> boolean().
-is_string_schema(#{type := <<"string">>, enum := Values}) ->
-    Values =/= [] andalso lists:all(fun is_binary/1, Values);
-is_string_schema(#{type := <<"string">>}) ->
-    true;
-is_string_schema(#{type := _}) ->
-    false;
-is_string_schema(#{enum := Values}) ->
-    Values =/= [] andalso lists:all(fun is_binary/1, Values);
-is_string_schema(#{anyOf := Schemas}) ->
-    Schemas =/= [] andalso lists:all(fun is_string_schema/1, Schemas);
-is_string_schema(_) ->
-    false.
+-spec codec_key_schema_class(dynamic() | continue) -> string | non_string | unknown.
+codec_key_schema_class(continue) ->
+    unknown;
+codec_key_schema_class(Schema) when is_map(Schema) ->
+    classify_key_schema(Schema).
+
+-spec classify_key_schema(map()) -> string | non_string | unknown.
+classify_key_schema(#{type := Type}) when
+    Type =/= <<"string">> andalso Type =/= [<<"string">>]
+->
+    non_string;
+classify_key_schema(#{const := Value}) ->
+    case is_binary(Value) of
+        true -> string;
+        false -> non_string
+    end;
+classify_key_schema(#{enum := Values}) when is_list(Values) ->
+    case Values =/= [] andalso lists:all(fun is_binary/1, Values) of
+        true -> string;
+        false -> non_string
+    end;
+classify_key_schema(#{type := _}) ->
+    string;
+classify_key_schema(#{anyOf := Schemas}) when is_list(Schemas) ->
+    classify_key_schema_branches(Schemas);
+classify_key_schema(#{oneOf := Schemas}) when is_list(Schemas) ->
+    classify_key_schema_branches(Schemas);
+classify_key_schema(_) ->
+    unknown.
+
+-spec classify_key_schema_branches([map()]) -> string | non_string | unknown.
+classify_key_schema_branches([]) ->
+    non_string;
+classify_key_schema_branches(Schemas) ->
+    Classes = lists:map(fun classify_key_schema/1, Schemas),
+    case lists:all(fun(C) -> C =:= string end, Classes) of
+        true ->
+            string;
+        false ->
+            case lists:member(non_string, Classes) of
+                true -> non_string;
+                false -> unknown
+            end
+    end.
 
 %% Add JSON Schema version to the schema
 -spec add_schema_version(json_schema_object()) -> json_schema().
@@ -641,8 +681,10 @@ expand_to_literals(
         continue ->
             RemoteTypeInfo = spectra_module_types:get(Module, Config),
             Type = spectra_type_info:get_type(RemoteTypeInfo, TypeName, TypeArity),
-            TypeWithoutVars = spectra_util:apply_args(RemoteTypeInfo, Type, Args),
-            expand_to_literals(TypeWithoutVars, RemoteTypeInfo, Config);
+            TypeResolved = spectra_type:propagate_params(
+                RemoteRef, spectra_util:apply_args(RemoteTypeInfo, Type, Args)
+            ),
+            expand_to_literals(TypeResolved, RemoteTypeInfo, Config);
         _Schema ->
             {error, not_all_literals}
     end;
@@ -661,8 +703,10 @@ expand_to_literals(
     of
         continue ->
             Type = spectra_type_info:get_type(TypeInfo, TypeName, TypeArity),
-            TypeWithoutVars = spectra_util:apply_args(TypeInfo, Type, TypeArgs),
-            expand_to_literals(TypeWithoutVars, TypeInfo, Config);
+            TypeResolved = spectra_type:propagate_params(
+                UserTypeRef, spectra_util:apply_args(TypeInfo, Type, TypeArgs)
+            ),
+            expand_to_literals(TypeResolved, TypeInfo, Config);
         _Schema ->
             {error, not_all_literals}
     end;

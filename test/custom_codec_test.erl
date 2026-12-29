@@ -1236,3 +1236,161 @@ codec_map_key_schema_test() ->
     after
         application:unset_env(spectra, codecs)
     end.
+
+codec_map_key_ambiguous_schema_fallback_test() ->
+    ?assertMatch(
+        #{type := <<"object">>, additionalProperties := #{type := <<"integer">>}},
+        spectra:schema(
+            json_schema, codec_literal_union_module, {type, format_only_id_map, 0}, [pre_encoded]
+        )
+    ),
+    ?assertMatch(
+        #{type := <<"object">>, additionalProperties := #{type := <<"integer">>}},
+        spectra:schema(
+            json_schema,
+            codec_literal_union_consumer,
+            {type, remote_format_only_id_map, 0},
+            [pre_encoded]
+        )
+    ),
+    ?assertEqual(
+        {ok, #{<<"id">> => 1}},
+        spectra:encode(
+            json,
+            codec_literal_union_consumer,
+            {type, remote_format_only_id_map, 0},
+            #{<<"id">> => 1},
+            [pre_encoded]
+        )
+    ),
+    ?assertMatch(
+        #{type := <<"object">>, additionalProperties := #{type := <<"integer">>}},
+        spectra:schema(
+            json_schema, codec_literal_union_module, {type, empty_schema_id_map, 0}, [pre_encoded]
+        )
+    ),
+    ?assertMatch(
+        #{type := <<"object">>, additionalProperties := #{type := <<"integer">>}},
+        spectra:schema(
+            json_schema, codec_literal_union_module, {type, anyof_unknown_key_map, 0}, [pre_encoded]
+        )
+    ),
+    ?assertError(
+        {type_not_supported, _},
+        spectra:schema(
+            json_schema, codec_literal_union_module, {type, empty_schema_pair_map, 0}, [pre_encoded]
+        )
+    ).
+
+codec_map_key_schema_variants_test() ->
+    lists:foreach(
+        fun(TypeName) ->
+            ?assertMatch(
+                #{type := <<"object">>, additionalProperties := #{type := <<"integer">>}},
+                spectra:schema(
+                    json_schema, codec_literal_union_module, {type, TypeName, 0}, [pre_encoded]
+                )
+            )
+        end,
+        [
+            const_str_key_map,
+            type_list_str_key_map,
+            anyof_str_key_map,
+            oneof_str_key_map
+        ]
+    ),
+    ?assertMatch(
+        #{
+            type := <<"object">>,
+            propertyNames := #{enum := [<<"x">>, <<"y">>]},
+            additionalProperties := #{type := <<"integer">>}
+        },
+        spectra:schema(
+            json_schema, codec_literal_union_module, {type, enum_str_key_map, 0}, [pre_encoded]
+        )
+    ),
+    lists:foreach(
+        fun(TypeName) ->
+            ?assertError(
+                {type_not_supported, _},
+                spectra:schema(
+                    json_schema, codec_literal_union_module, {type, TypeName, 0}, [pre_encoded]
+                )
+            )
+        end,
+        [
+            const_int_key_map,
+            type_list_nullable_key_map,
+            enum_mixed_key_map,
+            anyof_mixed_key_map,
+            anyof_empty_key_map,
+            oneof_int_key_map
+        ]
+    ).
+
+codec_record_map_key_schema_test() ->
+    ?assertMatch(
+        #{
+            type := <<"object">>,
+            propertyNames := #{type := <<"string">>, pattern := <<"^rk_">>},
+            additionalProperties := #{type := <<"integer">>}
+        },
+        spectra:schema(
+            json_schema, codec_literal_union_module, {type, rec_key_map, 0}, [pre_encoded]
+        )
+    ),
+    lists:foreach(
+        fun(TypeName) ->
+            ?assertError(
+                {type_not_supported, _},
+                spectra:schema(
+                    json_schema, codec_literal_union_module, {type, TypeName, 0}, [pre_encoded]
+                )
+            )
+        end,
+        [arr_rec_map, ambig_rec_map, plain_rec_map]
+    ).
+
+codec_param_alias_map_key_schema_test() ->
+    ?assertMatch(
+        #{
+            type := <<"object">>,
+            propertyNames := #{type := <<"string">>, pattern := <<"^pk_[a-z]+$">>},
+            additionalProperties := #{type := <<"integer">>}
+        },
+        spectra:schema(
+            json_schema,
+            codec_literal_union_consumer,
+            {type, bounded_param_key_map, 0},
+            [pre_encoded]
+        )
+    ).
+
+nested_codec_literal_union_schema_test() ->
+    ?assertMatch(
+        #{
+            anyOf := [
+                #{
+                    anyOf := [
+                        #{enum := [<<"active">>]},
+                        #{type := <<"integer">>, enum := [1, 2]}
+                    ]
+                },
+                #{enum := [<<"inactive">>]}
+            ]
+        },
+        spectra:schema(
+            json_schema, codec_literal_union_module, {type, nested_level_union, 0}, [pre_encoded]
+        )
+    ).
+
+remote_codec_no_schema_literal_union_test() ->
+    ?assertError(
+        {schema_not_implemented, codec_no_schema_module, {type, level, 0}},
+        spectra:schema(
+            json_schema,
+            codec_literal_union_consumer,
+            {type, remote_no_schema_literal_union, 0},
+            [pre_encoded]
+        )
+    ).
