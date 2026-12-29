@@ -50,6 +50,47 @@
 }.
 -type atom_key_map() :: #{atom() => binary()}.
 -type int_key_map() :: #{1 := binary()}.
+-type dup_literal_map() :: #{1 := integer(), '1' := integer()}.
+-type large_map() :: #{
+    k1 := integer(),
+    k2 := integer(),
+    k3 := integer(),
+    k4 := integer(),
+    k5 := integer(),
+    k6 := integer(),
+    k7 := integer(),
+    k8 := integer(),
+    k9 := integer(),
+    k10 := integer(),
+    k11 := integer(),
+    k12 := integer(),
+    k13 := integer(),
+    k14 := integer(),
+    k15 := integer(),
+    k16 := integer(),
+    k17 := integer(),
+    k18 := integer()
+}.
+-type large_dup_map() :: #{
+    1 := integer(),
+    '1' := integer(),
+    k2 := integer(),
+    k3 := integer(),
+    k4 := integer(),
+    k5 := integer(),
+    k6 := integer(),
+    k7 := integer(),
+    k8 := integer(),
+    k9 := integer(),
+    k10 := integer(),
+    k11 := integer(),
+    k12 := integer(),
+    k13 := integer(),
+    k14 := integer(),
+    k15 := integer(),
+    k16 := integer(),
+    k17 := integer()
+}.
 
 -spectra(#{field_aliases => #{user_id => <<"userId">>, display_name => <<"displayName">>}}).
 -type aliased_user() :: #user{}.
@@ -279,6 +320,7 @@ reject_test_() ->
         fun reject_empty_map_and_generic_map/0,
         fun reject_typed_and_constrained_key_maps/0,
         fun reject_integer_key_literal_map/0,
+        fun reject_duplicate_and_large_literal_maps/0,
         fun reject_field_aliases/0,
         fun reject_only_filtered_record_and_map/0,
         fun reject_unions_and_disambiguation/0,
@@ -632,6 +674,63 @@ reject_integer_key_literal_map() ->
             #{<<"1">> => <<"a">>, <<"2">> => <<"b">>},
             [pre_decoded]
         )
+    ).
+
+reject_duplicate_and_large_literal_maps() ->
+    ?assertEqual(
+        {ok, #{1 => 1, '1' => 1}},
+        spectra:decode(json, ?MODULE, dup_literal_map, #{<<"1">> => 1}, [pre_decoded])
+    ),
+    ?assertMatch(
+        {error, [#sp_error{location = [<<"extra">>], type = unknown_field, ctx = #{value := 2}}]},
+        spectra:decode(
+            json,
+            ?MODULE,
+            dup_literal_map,
+            #{<<"1">> => 1, <<"extra">> => 2},
+            [pre_decoded]
+        )
+    ),
+    LargeJson =
+        #{
+            <<"k", (integer_to_binary(I))/binary>> => I
+         || I <- lists:seq(1, 18)
+        },
+    LargeExpected =
+        #{
+            binary_to_existing_atom(<<"k", (integer_to_binary(I))/binary>>, utf8) => I
+         || I <- lists:seq(1, 18)
+        },
+    ?assertEqual(
+        {ok, LargeExpected},
+        spectra:decode(json, ?MODULE, large_map, LargeJson, [pre_decoded])
+    ),
+    ?assertMatch(
+        {error, [#sp_error{location = [<<"extra">>], type = unknown_field, ctx = #{value := 99}}]},
+        spectra:decode(json, ?MODULE, large_map, LargeJson#{<<"extra">> => 99}, [pre_decoded])
+    ),
+    LargeDupBase = maps:from_list(
+        [{<<"1">>, 1} | [{<<"k", (integer_to_binary(I))/binary>>, I} || I <- lists:seq(2, 17)]]
+    ),
+    LargeDupExpected = maps:from_list(
+        [
+            {1, 1},
+            {'1', 1}
+            | [
+                {binary_to_existing_atom(<<"k", (integer_to_binary(I))/binary>>, utf8), I}
+             || I <- lists:seq(2, 17)
+            ]
+        ]
+    ),
+    ?assertEqual(
+        {ok, LargeDupExpected},
+        spectra:decode(json, ?MODULE, large_dup_map, LargeDupBase, [pre_decoded])
+    ),
+    ?assertMatch(
+        {error, [#sp_error{location = [<<"extra">>], type = unknown_field, ctx = #{value := 99}}]},
+        spectra:decode(json, ?MODULE, large_dup_map, LargeDupBase#{<<"extra">> => 99}, [
+            pre_decoded
+        ])
     ).
 
 reject_field_aliases() ->

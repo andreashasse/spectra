@@ -1263,9 +1263,44 @@ do_record_from_json(_TypeInfo, Type, Json, _Config) ->
 check_unknown_fields_map(_Type, _ConsumedKeys, _Json, #sp_config{unknown_fields = ignore}) ->
     ok;
 check_unknown_fields_map(
-    Type, ConsumedKeys, Json, #sp_config{unknown_fields = reject} = Config
+    #sp_rec{} = RecType, ConsumedKeys, Json, #sp_config{unknown_fields = reject} = Config
 ) ->
-    check_unknown_fields_list(Type, maps:to_list(maps:without(ConsumedKeys, Json)), Config).
+    case map_size(Json) =:= length(ConsumedKeys) of
+        true ->
+            ok;
+        false ->
+            check_unknown_fields_list(
+                RecType, maps:to_list(maps:without(ConsumedKeys, Json)), Config
+            )
+    end;
+check_unknown_fields_map(
+    #sp_map{} = MapType, ConsumedKeys, Json, #sp_config{unknown_fields = reject} = Config
+) ->
+    ConsumedLen = length(ConsumedKeys),
+    case map_size(Json) =:= ConsumedLen andalso all_distinct(ConsumedKeys, ConsumedLen) of
+        true ->
+            ok;
+        false ->
+            check_unknown_fields_list(
+                MapType, maps:to_list(maps:without(ConsumedKeys, Json)), Config
+            )
+    end.
+
+-spec all_distinct([binary()], non_neg_integer()) -> boolean().
+all_distinct(_List, Len) when Len =< 1 ->
+    true;
+all_distinct([A, B], 2) ->
+    A =/= B;
+all_distinct(List, Len) when Len =< 16 ->
+    no_duplicates(List);
+all_distinct(List, Len) ->
+    length(lists:usort(List)) =:= Len.
+
+-spec no_duplicates([binary()]) -> boolean().
+no_duplicates([]) ->
+    true;
+no_duplicates([H | T]) ->
+    not lists:member(H, T) andalso no_duplicates(T).
 
 -spec check_unknown_fields_list(
     #sp_rec{} | #sp_map{},
