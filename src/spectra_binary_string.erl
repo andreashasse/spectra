@@ -37,7 +37,7 @@ and converts it to the corresponding Erlang value.
 -spec from_binary_string(
     TypeInfo :: spectra:type_info(),
     Type :: spectra:sp_type(),
-    BinaryString :: binary(),
+    BinaryString :: dynamic(),
     Opts :: spectra:binary_string_decode_opts(),
     Config :: spectra:sp_config()
 ) ->
@@ -270,7 +270,7 @@ to_binary_string(_TypeInfo, Type, Data, _Opts, _Config) ->
 
 %% INTERNAL
 
--spec convert_binary_string_to_type(Type :: spectra:simple_types(), BinaryString :: binary()) ->
+-spec convert_binary_string_to_type(Type :: spectra:simple_types(), BinaryString :: dynamic()) ->
     {ok, dynamic()} | {error, [spectra:error()]}.
 convert_binary_string_to_type(Type, BinaryString) when is_binary(BinaryString) ->
     do_convert_binary_string_to_type(Type, BinaryString);

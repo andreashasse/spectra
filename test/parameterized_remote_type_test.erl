@@ -69,11 +69,110 @@ json_schema_list_remote_param_test() ->
 
 %% Test with nested parameterized remote type in a map
 json_schema_nested_remote_param_test() ->
-    %% This tests a more complex case with parameterized remote type inside a map
-    %% user_response(integer()) contains a wrapper(integer()) inside
     SchemaJson = spectra:schema(json_schema, ?MODULE, int_response),
-
-    %% Parse the JSON schema to verify structure (convert iodata to binary first)
     Schema = json:decode(iolist_to_binary(SchemaJson)),
-    %% Should be an object with status and data fields
-    ?assertMatch(#{<<"$schema">> := _, <<"type">> := <<"object">>}, Schema).
+    ?assertMatch(
+        #{
+            <<"$schema">> := _,
+            <<"type">> := <<"object">>,
+            <<"properties">> := #{
+                <<"status">> := #{<<"type">> := <<"string">>},
+                <<"data">> := #{
+                    <<"type">> := <<"object">>,
+                    <<"properties">> := #{
+                        <<"result">> := #{<<"type">> := <<"integer">>},
+                        <<"error">> := #{<<"type">> := [<<"string">>, <<"null">>]}
+                    }
+                }
+            }
+        },
+        Schema
+    ).
+
+-type opt_remote_wrapper(T) :: parameterized_remote_helper:wrapper(T) | undefined.
+-type opt_int_remote_wrapper() :: opt_remote_wrapper(integer()).
+-type list_remote_wrapper(T) :: [parameterized_remote_helper:wrapper(T)].
+-type list_int_remote_wrapper() :: list_remote_wrapper(integer()).
+
+opt_remote_wrapper_test() ->
+    Valid = #{result => 7, error => nil},
+    ?assertMatch(
+        {ok, #{<<"result">> := 7}},
+        spectra:encode(json, ?MODULE, opt_int_remote_wrapper, Valid, [pre_encoded])
+    ),
+    ?assertEqual(
+        {ok, null},
+        spectra:encode(json, ?MODULE, opt_int_remote_wrapper, undefined, [pre_encoded])
+    ),
+    ?assertMatch(
+        {error, _},
+        spectra:encode(
+            json, ?MODULE, opt_int_remote_wrapper, #{result => <<"bad">>, error => nil}, [
+                pre_encoded
+            ]
+        )
+    ),
+    ?assertEqual(
+        {ok, #{result => 7, error => nil}},
+        spectra:decode(json, ?MODULE, opt_int_remote_wrapper, #{<<"result">> => 7}, [pre_decoded])
+    ),
+    ?assertEqual(
+        {ok, undefined},
+        spectra:decode(json, ?MODULE, opt_int_remote_wrapper, null, [pre_decoded])
+    ),
+    ?assertMatch(
+        {error, _},
+        spectra:decode(json, ?MODULE, opt_int_remote_wrapper, #{<<"result">> => <<"bad">>}, [
+            pre_decoded
+        ])
+    ),
+    Schema = spectra:schema(json_schema, ?MODULE, opt_int_remote_wrapper, [pre_encoded]),
+    ?assertMatch(
+        #{
+            type := [<<"object">>, <<"null">>],
+            properties := #{<<"result">> := #{type := <<"integer">>}}
+        },
+        Schema
+    ).
+
+list_remote_wrapper_test() ->
+    Valid = [#{result => 1, error => nil}, #{result => 2, error => <<"oops">>}],
+    ?assertMatch(
+        {ok, [#{<<"result">> := 1}, #{<<"result">> := 2, <<"error">> := <<"oops">>}]},
+        spectra:encode(json, ?MODULE, list_int_remote_wrapper, Valid, [pre_encoded])
+    ),
+    ?assertMatch(
+        {error, _},
+        spectra:encode(
+            json, ?MODULE, list_int_remote_wrapper, [#{result => <<"bad">>, error => nil}], [
+                pre_encoded
+            ]
+        )
+    ),
+    ?assertEqual(
+        {ok, Valid},
+        spectra:decode(
+            json,
+            ?MODULE,
+            list_int_remote_wrapper,
+            [#{<<"result">> => 1}, #{<<"result">> => 2, <<"error">> => <<"oops">>}],
+            [pre_decoded]
+        )
+    ),
+    ?assertMatch(
+        {error, _},
+        spectra:decode(json, ?MODULE, list_int_remote_wrapper, [#{<<"result">> => <<"bad">>}], [
+            pre_decoded
+        ])
+    ),
+    Schema = spectra:schema(json_schema, ?MODULE, list_int_remote_wrapper, [pre_encoded]),
+    ?assertMatch(
+        #{
+            type := <<"array">>,
+            items := #{
+                type := <<"object">>,
+                properties := #{<<"result">> := #{type := <<"integer">>}}
+            }
+        },
+        Schema
+    ).
