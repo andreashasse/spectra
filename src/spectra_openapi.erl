@@ -1325,25 +1325,29 @@ generate_components(ValueRefs, NullOnlyRefs, MixedRefs, ParameterOnlyRefs, Confi
         ModuleTypeInfo = spectra_module_types:get(Module, RefConfig),
         maps:remove('$schema', to_inline_schema(ModuleTypeInfo, TypeRef, RefConfig))
     end,
-    {Plain, _SeenRefs} = lists:foldl(
+    {Plain, _Seen} = lists:foldl(
         fun({{Module, TypeRef} = Ref, RefConfig}, {Acc, Seen}) ->
             SchemaName = schema_component_name(Module, TypeRef),
+            Schema = ToSchema(Ref, RefConfig),
             case Seen of
-                #{SchemaName := ExistingRef} ->
+                #{SchemaName := {ExistingSchema, _ExistingRef}} when
+                    ExistingSchema =:= Schema
+                ->
+                    {Acc, Seen};
+                #{SchemaName := {_ExistingSchema, ExistingRef}} ->
                     raise_badarg({schema_name_clash, SchemaName, ExistingRef, Ref});
                 #{} ->
                     {
-                        Acc#{SchemaName => ToSchema(Ref, RefConfig)},
-                        Seen#{SchemaName => Ref}
+                        Acc#{SchemaName => Schema},
+                        Seen#{SchemaName => {Schema, Ref}}
                     }
             end
         end,
         {#{}, #{}},
         [{Ref, Config} || Ref <- ValueRefs] ++
-            [{Ref, null_config(Config)} || Ref <- NullOnlyRefs] ++
-            [{Ref, parameter_config(Config)} || Ref <- ParameterOnlyRefs]
+            [{Ref, null_config(Config)} || Ref <- NullOnlyRefs]
     ),
-    Schemas = lists:foldl(
+    BodySchemas = lists:foldl(
         fun({Module, TypeRef} = Ref, Acc) ->
             SchemaName = nullable_component_name(schema_component_name(Module, TypeRef)),
             case maps:is_key(SchemaName, Acc) of
@@ -1353,6 +1357,17 @@ generate_components(ValueRefs, NullOnlyRefs, MixedRefs, ParameterOnlyRefs, Confi
         end,
         Plain,
         MixedRefs
+    ),
+    Schemas = lists:foldl(
+        fun({Module, TypeRef} = Ref, Acc) ->
+            SchemaName = schema_component_name(Module, TypeRef),
+            case maps:is_key(SchemaName, Acc) of
+                true -> Acc;
+                false -> Acc#{SchemaName => ToSchema(Ref, parameter_config(Config))}
+            end
+        end,
+        BodySchemas,
+        ParameterOnlyRefs
     ),
     case maps:size(Schemas) > 0 of
         true ->

@@ -1738,6 +1738,175 @@ schema_name_clash_elixir_modules_test() ->
         file:delete(Path2)
     end.
 
+parameter_only_same_name_does_not_clash_test() ->
+    ModA = openapi_param_a,
+    ModB = openapi_param_b,
+    {ok, ModA, BinA} = spectra_test_compile:compile_module(
+        "-module(openapi_param_a).\n"
+        "-export_type([limit/0]).\n"
+        "-type limit() :: 1..100.\n"
+    ),
+    {ok, ModB, BinB} = spectra_test_compile:compile_module(
+        "-module(openapi_param_b).\n"
+        "-export_type([limit/0]).\n"
+        "-type limit() :: binary().\n"
+    ),
+    PathA = spectra_test_compile:temp_beam_path("openapi_param_a"),
+    PathB = spectra_test_compile:temp_beam_path("openapi_param_b"),
+    ok = file:write_file(PathA, BinA),
+    ok = file:write_file(PathB, BinB),
+    try
+        {module, ModA} = code:load_binary(ModA, PathA, BinA),
+        {module, ModB} = code:load_binary(ModB, PathB, BinB),
+        Meta = #{title => <<"API">>, version => <<"1.0.0">>},
+        IntLimitSchema = #{type => <<"integer">>, minimum => 1, maximum => 100},
+        StrLimitSchema = #{type => <<"string">>},
+
+        ParamA = spectra_openapi:add_response(
+            spectra_openapi:with_parameter(
+                spectra_openapi:endpoint(get, <<"/a">>),
+                ModA,
+                #{name => <<"limit">>, in => query, required => false, schema => {type, limit, 0}}
+            ),
+            spectra_openapi:response(200, <<"A">>)
+        ),
+        ParamB = spectra_openapi:add_response(
+            spectra_openapi:with_parameter(
+                spectra_openapi:endpoint(get, <<"/b">>),
+                ModB,
+                #{name => <<"limit">>, in => query, required => false, schema => {type, limit, 0}}
+            ),
+            spectra_openapi:response(200, <<"B">>)
+        ),
+        {ok, SpecParamsOnly} = spectra_openapi:endpoints_to_openapi(
+            Meta, [ParamA, ParamB], [pre_encoded]
+        ),
+        ?assertMatch(
+            #{
+                <<"paths">> := #{
+                    <<"/a">> := #{
+                        <<"get">> := #{<<"parameters">> := [#{<<"schema">> := IntLimitSchema}]}
+                    },
+                    <<"/b">> := #{
+                        <<"get">> := #{<<"parameters">> := [#{<<"schema">> := StrLimitSchema}]}
+                    }
+                }
+            },
+            SpecParamsOnly
+        ),
+        assert_valid_openapi(SpecParamsOnly),
+
+        BodyA = spectra_openapi:add_response(
+            spectra_openapi:endpoint(get, <<"/a">>),
+            spectra_openapi:response_with_body(
+                spectra_openapi:response(200, <<"A">>), ModA, {type, limit, 0}
+            )
+        ),
+        {ok, SpecBodyAndParam} = spectra_openapi:endpoints_to_openapi(
+            Meta, [BodyA, ParamB], [pre_encoded]
+        ),
+        ?assertMatch(
+            #{
+                <<"components">> := #{<<"schemas">> := #{<<"Limit0">> := IntLimitSchema}},
+                <<"paths">> := #{
+                    <<"/b">> := #{
+                        <<"get">> := #{<<"parameters">> := [#{<<"schema">> := StrLimitSchema}]}
+                    }
+                }
+            },
+            SpecBodyAndParam
+        ),
+        assert_valid_openapi(SpecBodyAndParam)
+    after
+        code:purge(ModA),
+        code:delete(ModA),
+        code:purge(ModB),
+        code:delete(ModB),
+        file:delete(PathA),
+        file:delete(PathB)
+    end.
+
+reexported_identical_schema_does_not_clash_test() ->
+    ModA = openapi_alias_a,
+    ModB = openapi_alias_b,
+    {ok, ModA, BinA} = spectra_test_compile:compile_module(
+        "-module(openapi_alias_a).\n"
+        "-export_type([user/0]).\n"
+        "-type user() :: #{n := binary()}.\n"
+    ),
+    {ok, ModB, BinB} = spectra_test_compile:compile_module(
+        "-module(openapi_alias_b).\n"
+        "-export_type([user/0]).\n"
+        "-type user() :: openapi_alias_a:user().\n"
+    ),
+    PathA = spectra_test_compile:temp_beam_path("openapi_alias_a"),
+    PathB = spectra_test_compile:temp_beam_path("openapi_alias_b"),
+    ok = file:write_file(PathA, BinA),
+    ok = file:write_file(PathB, BinB),
+    try
+        {module, ModA} = code:load_binary(ModA, PathA, BinA),
+        {module, ModB} = code:load_binary(ModB, PathB, BinB),
+        E1 = spectra_openapi:add_response(
+            spectra_openapi:endpoint(get, <<"/a">>),
+            spectra_openapi:response_with_body(
+                spectra_openapi:response(200, <<"A">>), ModA, {type, user, 0}
+            )
+        ),
+        E2 = spectra_openapi:add_response(
+            spectra_openapi:endpoint(get, <<"/b">>),
+            spectra_openapi:response_with_body(
+                spectra_openapi:response(200, <<"B">>), ModB, {type, user, 0}
+            )
+        ),
+        {ok, Spec} = spectra_openapi:endpoints_to_openapi(
+            #{title => <<"API">>, version => <<"1.0.0">>}, [E1, E2], [pre_encoded]
+        ),
+        #{<<"components">> := #{<<"schemas">> := Schemas}} = Spec,
+        ?assertEqual([<<"User0">>], maps:keys(Schemas)),
+        Ref = <<"#/components/schemas/User0">>,
+        ?assertMatch(
+            #{
+                <<"paths">> := #{
+                    <<"/a">> := #{
+                        <<"get">> := #{
+                            <<"responses">> := #{
+                                <<"200">> := #{
+                                    <<"content">> := #{
+                                        <<"application/json">> := #{
+                                            <<"schema">> := #{'$ref' := Ref}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    <<"/b">> := #{
+                        <<"get">> := #{
+                            <<"responses">> := #{
+                                <<"200">> := #{
+                                    <<"content">> := #{
+                                        <<"application/json">> := #{
+                                            <<"schema">> := #{'$ref' := Ref}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            Spec
+        ),
+        assert_valid_openapi(Spec)
+    after
+        code:purge(ModA),
+        code:delete(ModA),
+        code:purge(ModB),
+        code:delete(ModB),
+        file:delete(PathA),
+        file:delete(PathB)
+    end.
+
 duplicate_endpoint_operation_raises_test() ->
     E1 = spectra_openapi:add_response(
         spectra_openapi:endpoint(get, <<"/items">>),

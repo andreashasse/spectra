@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- `spectra_openapi:endpoints_to_openapi/2,3` and `spectra_openapi:to_openapi/4` now raise `badarg` when two body types from different modules map to the same OpenAPI component name with different schemas, or when two endpoints share the same `{Path, Method}` or two webhooks share the same `{Name, Method}` (previously, conflicting component names silently overwrote earlier definitions and duplicate operations silently kept the first one). Identical schemas (such as a re-exported type alias) continue to share one component, and parameter-only types do not trigger name clashes.
+- `spectra_openapi:response/2` now restricts integer status codes to `100..599` (matching `http_status_code()`); out-of-range integers such as `-1` or `999` now raise `function_clause`.
+
+### Fixed
+- `spectra_openapi` no longer crashes when a response body, request body, or list item is a parameterized remote type (arity > 0), such as `dict:dict(binary(), non_neg_integer())` or `pagination:page(user:user())`; parameterized remote types are now inlined with their concrete type arguments and codec dispatch instead of being hoisted into `components/schemas` without arguments. (Local type arguments defined in the calling module remain a pre-existing limitation of `spectra_json_schema`.)
+- `spectra_openapi:with_parameter/3` now preserves the order in which parameters are added instead of emitting them in reverse order.
+- Request bodies whose type is a list of a zero-arity remote type now emit `{"type": "array", "items": {"$ref": "#/components/schemas/..."}}` instead of inlining the item schema and leaving an unreferenced component (and create/reference a `Nullable` component when mixed with `with_nil_fields/2`).
+- `spectra_openapi` now merges `-spectra()` doc annotations along the full alias resolution chain (local, remote, and record aliases) instead of stopping at the first alias with any doc key, so partial overrides (e.g. overriding only `title`) still inherit and lift `description` and `deprecated` without duplicating them inside `schema`.
+- Widened `Schema` `-spec`s and types in `spectra_openapi` (`with_request_body/3,4`, `response_with_body/3,4`, `parameter_input_spec()`, `response_header_input_spec()`, and related spec types) from `spectra:sp_type_or_ref()` to `atom() | spectra:sp_type_or_ref()` to match runtime support.
+
 ## [0.17.2] - 2026-12-07
 
 ### Added
