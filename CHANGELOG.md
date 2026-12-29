@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Top-level `spectra:encode/4,5` and `spectra:decode/4,5` calls for types handled by a custom `spectra_codec` now apply JSON encoding (`json:encode/1`) and JSON decoding (`json:decode/1`) according to the `pre_encoded` and `pre_decoded` options. Previously, top-level codec calls bypassed both steps, causing `decode` without `pre_decoded` to pass raw JSON binaries (and non-binary terms) directly to the codec and `encode` without `pre_encoded` to return unencoded Erlang terms (such as unquoted binaries for `spectra_calendar_codec`) instead of JSON `iodata()`.
+- JSON Schema generation now checks custom `spectra_codec` registrations before expanding union branches into enum literals (`expand_to_literals/3`) and when validating typed map keys (`can_be_json_key/3`). This fixes `{module_not_compiled_with_debug_info, Module}` crashes for app-env remote codecs in modules without `debug_info`, prevents codec-backed literal types in unions from collapsing into raw Erlang atom literals, accepts string-encoded codecs as map keys (rejecting clearly non-string codecs while falling back to the underlying type for ambiguous schemas such as `#{format => <<"uuid">>}` or `#{}`), and preserves `type_parameters` across remote key aliases. A literal union referencing a type in a codec module that omits the optional `schema/5` callback now raises `{schema_not_implemented, Codec, TypeRef}` instead of bypassing the codec, matching direct schema generation.
 
 ## [0.17.2] - 2026-12-07
 
