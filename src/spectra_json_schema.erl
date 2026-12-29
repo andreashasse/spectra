@@ -196,7 +196,7 @@ do_to_schema(
 do_to_schema(_TypeInfo, #sp_literal{value = Value}, _Config) when
     Value =:= undefined orelse Value =:= nil
 ->
-    #{enum => [null]};
+    #{type => <<"null">>};
 do_to_schema(_TypeInfo, #sp_literal{value = Value, binary_value = BinaryValue}, _Config) when
     is_atom(Value)
 ->
@@ -222,17 +222,7 @@ do_to_schema(TypeInfo, #sp_nonempty_list{type = ItemType}, Config) ->
     };
 %% Union types
 do_to_schema(TypeInfo, #sp_union{types = Types}, Config) ->
-    case
-        lists:partition(
-            fun
-                (#sp_literal{value = Value}) when Value =:= undefined orelse Value =:= nil ->
-                    true;
-                (_) ->
-                    false
-            end,
-            Types
-        )
-    of
+    case lists:partition(fun(T) -> is_missing_type(TypeInfo, T, Config) end, Types) of
         {[], NonMissingTypes} ->
             union_schema(TypeInfo, NonMissingTypes, Config);
         {[_ | _], []} ->
@@ -278,6 +268,66 @@ union_schema(TypeInfo, Types, Config) ->
         EnumSchema ->
             EnumSchema
     end.
+
+-spec is_missing_type(spectra:type_info(), spectra:sp_type(), spectra:sp_config()) -> boolean().
+is_missing_type(TypeInfo, Type, Config) ->
+    is_missing_type(TypeInfo, Type, Config, #{}).
+
+-spec is_missing_type(
+    spectra:type_info(), spectra:sp_type(), spectra:sp_config(), map()
+) -> boolean().
+is_missing_type(_TypeInfo, #sp_literal{value = Value}, _Config, _Visited) when
+    Value =:= undefined orelse Value =:= nil
+->
+    true;
+is_missing_type(
+    TypeInfo,
+    #sp_user_type_ref{type_name = Name, variables = Args, arity = Arity} = Ref,
+    Config,
+    Visited
+) ->
+    Module = spectra_type_info:get_module(TypeInfo),
+    TypeRef = {type, Name, Arity},
+    case spectra_codec:try_codec_schema(json_schema, TypeInfo, Module, TypeRef, Ref, Config) of
+        continue ->
+            Key = {Module, TypeRef, Args},
+            case maps:is_key(Key, Visited) of
+                true ->
+                    false;
+                false ->
+                    Type = spectra_type_info:get_type(TypeInfo, Name, Arity),
+                    TypeWithoutVars = spectra_util:apply_args(TypeInfo, Type, Args),
+                    is_missing_type(TypeInfo, TypeWithoutVars, Config, Visited#{Key => true})
+            end;
+        _Schema ->
+            false
+    end;
+is_missing_type(
+    TypeInfo,
+    #sp_remote_type{mfargs = {Mod, Name, Args}, arity = Arity} = Ref,
+    Config,
+    Visited
+) ->
+    TypeRef = {type, Name, Arity},
+    case spectra_codec:try_codec_schema(json_schema, TypeInfo, Mod, TypeRef, Ref, Config) of
+        continue ->
+            Key = {Mod, TypeRef, Args},
+            case maps:is_key(Key, Visited) of
+                true ->
+                    false;
+                false ->
+                    RemoteTypeInfo = spectra_module_types:get(Mod, Config),
+                    RemoteType = spectra_type_info:get_type(RemoteTypeInfo, Name, Arity),
+                    TypeResolved = spectra_util:apply_args(RemoteTypeInfo, RemoteType, Args),
+                    is_missing_type(RemoteTypeInfo, TypeResolved, Config, Visited#{Key => true})
+            end;
+        _Schema ->
+            false
+    end;
+is_missing_type(TypeInfo, #sp_union{types = [_ | _] = SubTypes}, Config, Visited) ->
+    lists:all(fun(T) -> is_missing_type(TypeInfo, T, Config, Visited) end, SubTypes);
+is_missing_type(_TypeInfo, _Type, _Config, _Visited) ->
+    false.
 
 %% A union with the missing value is encoded as null when it is not a field,
 %% for example as a whole body. With `nil_fields = omit`, and for an OpenAPI
@@ -572,23 +622,40 @@ try_generate_enum_schema(Types, TypeInfo, Config) ->
                 end,
                 ExpandResults
             ),
-            %% Now try to extract literal values from all expanded types
-            Enums = spectra_util:map_until_error(
-                fun extract_literal_value/1,
-                ExpandedTypes
+            {MissingLits, NonMissingLits} = lists:partition(
+                fun is_missing_literal/1, ExpandedTypes
             ),
-            case Enums of
-                {error, not_all_literals} ->
-                    not_all_literals;
-                {ok, EnumValues} ->
-                    UniqueEnumValues = lists:uniq(EnumValues),
-                    JsonType = infer_json_type(ExpandedTypes),
-                    case JsonType of
-                        undefined ->
-                            #{enum => UniqueEnumValues};
-                        Type ->
-                            #{type => Type, enum => UniqueEnumValues}
+            case {MissingLits, NonMissingLits} of
+                {[_ | _], []} ->
+                    #{type => <<"null">>};
+                {[], _} ->
+                    literals_to_enum_schema(NonMissingLits);
+                {[_ | _], [_ | _]} ->
+                    case literals_to_enum_schema(NonMissingLits) of
+                        not_all_literals -> not_all_literals;
+                        EnumSchema -> missing_value_schema(EnumSchema, Config)
                     end
+            end
+    end.
+
+-spec is_missing_literal(spectra:sp_type()) -> boolean().
+is_missing_literal(#sp_literal{value = Value}) when Value =:= undefined orelse Value =:= nil ->
+    true;
+is_missing_literal(_) ->
+    false.
+
+-spec literals_to_enum_schema([spectra:sp_type()]) -> json_schema_object() | not_all_literals.
+literals_to_enum_schema(Literals) ->
+    case spectra_util:map_until_error(fun extract_literal_value/1, Literals) of
+        {error, not_all_literals} ->
+            not_all_literals;
+        {ok, EnumValues} ->
+            UniqueEnumValues = lists:uniq(EnumValues),
+            case infer_json_type(Literals) of
+                undefined ->
+                    #{enum => UniqueEnumValues};
+                Type ->
+                    #{type => Type, enum => UniqueEnumValues}
             end
     end.
 

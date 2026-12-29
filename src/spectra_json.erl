@@ -330,17 +330,16 @@ map_literal_field_to_json({TypeInfo, Data, Config}, Type, {FieldsAcc, ConsumedKe
         binary_name = BinaryFieldName,
         val_type = FieldType
     } = Type,
-    Missing = spectra_type:can_be_missing(TypeInfo, FieldType),
     case Data of
         #{FieldName := FieldData} ->
-            case {FieldData, Missing} of
-                {MissingValue, {true, MissingValue}} ->
+            case spectra_type:is_missing_value(TypeInfo, FieldType, FieldData) of
+                true ->
                     {ok,
                         {
                             add_missing_field(BinaryFieldName, FieldsAcc, Config),
                             [FieldName | ConsumedKeys]
                         }};
-                _ ->
+                false ->
                     case to_json(TypeInfo, FieldType, FieldData, Config) of
                         {ok, FieldJson} ->
                             {ok,
@@ -353,6 +352,7 @@ map_literal_field_to_json({TypeInfo, Data, Config}, Type, {FieldsAcc, ConsumedKe
                     end
             end;
         #{} ->
+            Missing = spectra_type:can_be_missing(TypeInfo, FieldType),
             case {Kind, Missing} of
                 {assoc, _} ->
                     {ok, {FieldsAcc, ConsumedKeys}};
@@ -417,10 +417,10 @@ map_typed_field_to_json_list(TypeInfo, KeyType, ValueType, DataList, Config) ->
     Fun = fun({Key, Value}, {FieldsAcc, RemainingAcc}) ->
         case to_json(TypeInfo, KeyType, Key, Config) of
             {ok, KeyJson} ->
-                case {Value, spectra_type:can_be_missing(TypeInfo, ValueType)} of
-                    {MissingValue, {true, MissingValue}} ->
+                case spectra_type:is_missing_value(TypeInfo, ValueType, Value) of
+                    true ->
                         {ok, {add_missing_field(KeyJson, FieldsAcc, Config), RemainingAcc}};
-                    _ ->
+                    false ->
                         case to_json(TypeInfo, ValueType, Value, Config) of
                             {ok, ValueJson} ->
                                 {ok, {
@@ -497,10 +497,10 @@ do_record_to_json(TypeInfo, RecFieldTypesWithData, Config) ->
         },
         FieldsAcc
     ) ->
-        case {RecordFieldData, spectra_type:can_be_missing(TypeInfo, FieldType)} of
-            {MissingValue, {true, MissingValue}} ->
+        case spectra_type:is_missing_value(TypeInfo, FieldType, RecordFieldData) of
+            true ->
                 {ok, add_missing_field(BinaryFieldName, FieldsAcc, Config)};
-            _ ->
+            false ->
                 case to_json(TypeInfo, FieldType, RecordFieldData, Config) of
                     {ok, FieldJson} ->
                         {ok, [{BinaryFieldName, FieldJson} | FieldsAcc]};

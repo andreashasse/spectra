@@ -43,6 +43,10 @@
     nums :: [maybe_int_both()]
 }).
 -type both_missing_rec() :: #both_missing_rec{}.
+-type aliased_maybe_int() :: integer() | alias_undefined().
+-type aliased_maybe_status() :: active | inactive | alias_undefined().
+-type both_missing_map() :: #{exact_num := maybe_int_both(), opt_num => maybe_int_both()}.
+-type both_missing_typed_map() :: #{binary() => maybe_int_both()}.
 -type team() :: #{
     lead := contact(),
     members := [profile()],
@@ -1130,240 +1134,145 @@ assert_openapi_badarg(Fun, ExpectedMessage) ->
     end.
 
 both_missing_and_missing_only_default() ->
-    ?assertEqual(
-        #{
-            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
-            type => [<<"integer">>, <<"null">>]
-        },
-        schema(maybe_int_both)
-    ),
-    ?assertEqual(
-        #{
-            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
-            anyOf => [
-                #{type => <<"string">>, enum => [<<"active">>, <<"inactive">>]},
-                #{type => <<"null">>}
-            ]
-        },
-        schema(maybe_status_both)
-    ),
-    ?assertEqual(
-        #{
-            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
-            type => <<"null">>
-        },
-        schema(missing_only)
-    ),
-    ?assertEqual(
-        #{
-            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
-            type => <<"null">>,
-            enum => [null]
-        },
-        schema(aliased_missing_only)
-    ),
-    RecSchema = schema(both_missing_rec),
-    ?assertEqual(
-        #{
-            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
-            type => <<"object">>,
-            properties => #{
-                <<"num">> => #{type => [<<"integer">>, <<"null">>]},
-                <<"status">> => #{
-                    anyOf => [
-                        #{type => <<"string">>, enum => [<<"active">>, <<"inactive">>]},
-                        #{type => <<"null">>}
-                    ]
-                },
-                <<"only_null">> => #{type => <<"null">>},
-                <<"aliased_null">> => #{type => <<"null">>, enum => [null]},
-                <<"nums">> => #{
-                    type => <<"array">>,
-                    items => #{type => [<<"integer">>, <<"null">>]}
-                }
-            },
-            required => [<<"nums">>]
-        },
-        RecSchema
-    ),
+    IntSchema = #{type => [<<"integer">>, <<"null">>]},
+    StatusSchema = #{
+        anyOf => [
+            #{type => <<"string">>, enum => [<<"active">>, <<"inactive">>]},
+            #{type => <<"null">>}
+        ]
+    },
+    RecSchema = assert_both_missing_schemas(IntSchema, StatusSchema, [<<"nums">>]),
     ?assertEqual(1, count_nulls(RecSchema, <<"num">>)),
     ?assertEqual(1, count_nulls(RecSchema, <<"status">>)),
-    lists:foreach(
-        fun(Type) -> json_schema_validator_helper:validate_or_skip(schema(Type)) end,
-        [maybe_int_both, maybe_status_both, missing_only, aliased_missing_only, both_missing_rec]
-    ),
-    RecUndef = #both_missing_rec{
-        num = undefined,
-        status = undefined,
-        only_null = undefined,
-        aliased_null = undefined,
-        nums = [1, undefined, nil]
-    },
-    RecNil = #both_missing_rec{
-        num = nil,
-        status = nil,
-        only_null = nil,
-        aliased_null = nil,
-        nums = [1, undefined, nil]
-    },
-    lists:foreach(
-        fun(Rec) ->
-            ?assertMatch({ok, _}, jesse_validate(RecSchema, encode(both_missing_rec, Rec))),
-            ?assertMatch(
-                {ok, _},
-                jesse_validate(RecSchema, encode(both_missing_rec, Rec, [{nil_fields, null}]))
-            )
-        end,
-        [RecUndef, RecNil]
-    ),
-    ?assertMatch({ok, _}, jesse_validate(schema(missing_only), encode(missing_only, undefined))),
-    ?assertMatch({ok, _}, jesse_validate(schema(missing_only), encode(missing_only, nil))).
+    assert_both_missing_encoded(omit, []),
+    assert_both_missing_encoded(null, [{nil_fields, null}]).
 
 both_missing_and_missing_only_omit() ->
-    ?assertEqual(
-        #{
-            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
-            type => <<"integer">>
-        },
-        schema(maybe_int_both)
-    ),
-    ?assertEqual(
-        #{
-            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
-            type => <<"string">>,
-            enum => [<<"active">>, <<"inactive">>]
-        },
-        schema(maybe_status_both)
-    ),
-    ?assertEqual(
-        #{
-            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
-            type => <<"null">>
-        },
-        schema(missing_only)
-    ),
-    ?assertEqual(
-        #{
-            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
-            type => <<"null">>,
-            enum => [null]
-        },
-        schema(aliased_missing_only)
-    ),
+    IntSchema = #{type => <<"integer">>},
+    StatusSchema = #{type => <<"string">>, enum => [<<"active">>, <<"inactive">>]},
+    assert_both_missing_schemas(IntSchema, StatusSchema, [<<"nums">>]),
+    assert_both_missing_encoded(omit, []).
+
+both_missing_and_missing_only_null() ->
+    IntSchema = #{type => [<<"integer">>, <<"null">>]},
+    StatusSchema = #{
+        anyOf => [
+            #{type => <<"string">>, enum => [<<"active">>, <<"inactive">>]},
+            #{type => <<"null">>}
+        ]
+    },
+    Required = [<<"aliased_null">>, <<"num">>, <<"nums">>, <<"only_null">>, <<"status">>],
+    RecSchema = assert_both_missing_schemas(IntSchema, StatusSchema, Required),
+    ?assertEqual(1, count_nulls(RecSchema, <<"num">>)),
+    ?assertEqual(1, count_nulls(RecSchema, <<"status">>)),
+    assert_both_missing_encoded(null, []).
+
+assert_both_missing_schemas(IntSchema, StatusSchema, ExpectedRequired) ->
+    SchemaUrl = <<"https://json-schema.org/draft/2020-12/schema">>,
+    NullSchema = #{type => <<"null">>},
+    WithUrl = fun(S) -> S#{'$schema' => SchemaUrl} end,
+    ?assertEqual(WithUrl(IntSchema), schema(maybe_int_both)),
+    ?assertEqual(WithUrl(IntSchema), schema(aliased_maybe_int)),
+    ?assertEqual(WithUrl(StatusSchema), schema(maybe_status_both)),
+    ?assertEqual(WithUrl(StatusSchema), schema(aliased_maybe_status)),
+    ?assertEqual(WithUrl(NullSchema), schema(missing_only)),
+    ?assertEqual(WithUrl(NullSchema), schema(aliased_missing_only)),
     RecSchema = schema(both_missing_rec),
     ?assertEqual(
-        #{
-            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
+        WithUrl(#{
             type => <<"object">>,
             properties => #{
-                <<"num">> => #{type => <<"integer">>},
-                <<"status">> => #{
-                    type => <<"string">>,
-                    enum => [<<"active">>, <<"inactive">>]
-                },
-                <<"only_null">> => #{type => <<"null">>},
-                <<"aliased_null">> => #{type => <<"null">>, enum => [null]},
+                <<"num">> => IntSchema,
+                <<"status">> => StatusSchema,
+                <<"only_null">> => NullSchema,
+                <<"aliased_null">> => NullSchema,
                 <<"nums">> => #{
                     type => <<"array">>,
                     items => #{type => [<<"integer">>, <<"null">>]}
                 }
-            },
-            required => [<<"nums">>]
-        },
-        RecSchema
-    ),
-    lists:foreach(
-        fun(Type) -> json_schema_validator_helper:validate_or_skip(schema(Type)) end,
-        [maybe_int_both, maybe_status_both, missing_only, aliased_missing_only, both_missing_rec]
-    ).
-
-both_missing_and_missing_only_null() ->
-    ?assertEqual(
-        #{
-            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
-            type => [<<"integer">>, <<"null">>]
-        },
-        schema(maybe_int_both)
-    ),
-    ?assertEqual(
-        #{
-            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
-            anyOf => [
-                #{type => <<"string">>, enum => [<<"active">>, <<"inactive">>]},
-                #{type => <<"null">>}
-            ]
-        },
-        schema(maybe_status_both)
-    ),
-    ?assertEqual(
-        #{
-            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
-            type => <<"null">>
-        },
-        schema(missing_only)
-    ),
-    ?assertEqual(
-        #{
-            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
-            type => <<"null">>,
-            enum => [null]
-        },
-        schema(aliased_missing_only)
-    ),
-    RecSchema = schema(both_missing_rec),
-    ?assertMatch(
-        #{
-            type := <<"object">>,
-            properties := #{
-                <<"num">> := #{type := [<<"integer">>, <<"null">>]},
-                <<"status">> := #{
-                    anyOf := [
-                        #{type := <<"string">>, enum := [<<"active">>, <<"inactive">>]},
-                        #{type := <<"null">>}
-                    ]
-                },
-                <<"only_null">> := #{type := <<"null">>},
-                <<"aliased_null">> := #{type := <<"null">>, enum := [null]},
-                <<"nums">> := #{
-                    type := <<"array">>,
-                    items := #{type := [<<"integer">>, <<"null">>]}
-                }
             }
-        },
-        RecSchema
+        }),
+        maps:remove(required, RecSchema)
     ),
-    ?assertEqual(
-        [<<"aliased_null">>, <<"num">>, <<"nums">>, <<"only_null">>, <<"status">>],
-        lists:sort(maps:get(required, RecSchema))
-    ),
-    ?assertEqual(1, count_nulls(RecSchema, <<"num">>)),
-    ?assertEqual(1, count_nulls(RecSchema, <<"status">>)),
+    ?assertEqual(ExpectedRequired, lists:sort(maps:get(required, RecSchema))),
     lists:foreach(
         fun(Type) -> json_schema_validator_helper:validate_or_skip(schema(Type)) end,
-        [maybe_int_both, maybe_status_both, missing_only, aliased_missing_only, both_missing_rec]
+        [
+            maybe_int_both,
+            aliased_maybe_int,
+            maybe_status_both,
+            aliased_maybe_status,
+            missing_only,
+            aliased_missing_only,
+            both_missing_rec,
+            both_missing_map,
+            both_missing_typed_map
+        ]
     ),
-    RecUndef = #both_missing_rec{
-        num = undefined,
-        status = undefined,
-        only_null = undefined,
-        aliased_null = undefined,
-        nums = [1, undefined, nil]
-    },
-    RecNil = #both_missing_rec{
-        num = nil,
-        status = nil,
-        only_null = nil,
-        aliased_null = nil,
-        nums = [1, undefined, nil]
-    },
-    ?assertMatch({ok, _}, jesse_validate(RecSchema, encode(both_missing_rec, RecUndef))),
-    ?assertMatch({ok, _}, jesse_validate(RecSchema, encode(both_missing_rec, RecNil))).
+    RecSchema.
+
+assert_both_missing_encoded(Mode, Options) ->
+    ExpectedRec =
+        case Mode of
+            omit ->
+                #{<<"nums">> => [1, null, null]};
+            null ->
+                #{
+                    <<"num">> => null,
+                    <<"status">> => null,
+                    <<"only_null">> => null,
+                    <<"aliased_null">> => null,
+                    <<"nums">> => [1, null, null]
+                }
+        end,
+    ExpectedMap =
+        case Mode of
+            omit -> #{};
+            null -> #{<<"exact_num">> => null, <<"opt_num">> => null}
+        end,
+    ExpectedTypedMap =
+        case Mode of
+            omit -> #{};
+            null -> #{<<"k">> => null}
+        end,
+    RecSchema = schema(both_missing_rec),
+    MapSchema = schema(both_missing_map),
+    TypedMapSchema = schema(both_missing_typed_map),
+    lists:foreach(
+        fun(Marker) ->
+            Rec = #both_missing_rec{
+                num = Marker,
+                status = Marker,
+                only_null = Marker,
+                aliased_null = Marker,
+                nums = [1, undefined, nil]
+            },
+            RecEncoded = encode(both_missing_rec, Rec, Options),
+            ?assertEqual(ExpectedRec, RecEncoded),
+            ?assertMatch({ok, _}, jesse_validate(RecSchema, RecEncoded)),
+            MapEncoded = encode(
+                both_missing_map, #{exact_num => Marker, opt_num => Marker}, Options
+            ),
+            ?assertEqual(ExpectedMap, MapEncoded),
+            ?assertMatch({ok, _}, jesse_validate(MapSchema, MapEncoded)),
+            TypedEncoded = encode(both_missing_typed_map, #{<<"k">> => Marker}, Options),
+            ?assertEqual(ExpectedTypedMap, TypedEncoded),
+            ?assertMatch({ok, _}, jesse_validate(TypedMapSchema, TypedEncoded)),
+            ?assertMatch(
+                {ok, _}, jesse_validate(schema(missing_only), encode(missing_only, Marker))
+            )
+        end,
+        [undefined, nil]
+    ).
 
 both_missing_parameters_and_headers() ->
     Parameters = [
         #{name => <<"num">>, in => query, schema => {type, maybe_int_both, 0}},
+        #{name => <<"aliased_num">>, in => query, schema => {type, aliased_maybe_int, 0}},
         #{name => <<"status">>, in => query, schema => {type, maybe_status_both, 0}},
-        #{name => <<"empty">>, in => header, schema => {type, missing_only, 0}}
+        #{name => <<"aliased_status">>, in => query, schema => {type, aliased_maybe_status, 0}},
+        #{name => <<"empty">>, in => header, schema => {type, missing_only, 0}},
+        #{name => <<"aliased_empty">>, in => header, schema => {type, aliased_missing_only, 0}}
     ],
     Response = spectra_openapi:response_with_header(
         spectra_openapi:response(204, <<"Ok">>),
@@ -1376,9 +1285,25 @@ both_missing_parameters_and_headers() ->
         spectra_openapi:endpoint(get, <<"/both">>),
         Parameters
     ),
+    AliasedNullEndpoint = spectra_openapi:add_response(
+        spectra_openapi:endpoint(get, <<"/aliased-null">>),
+        spectra_openapi:response_with_body(
+            spectra_openapi:response(200, <<"Null">>), ?MODULE, {type, aliased_missing_only, 0}
+        )
+    ),
+    AliasedIntEndpoint = spectra_openapi:add_response(
+        spectra_openapi:endpoint(get, <<"/aliased-int">>),
+        spectra_openapi:response_with_body(
+            spectra_openapi:response(200, <<"Int">>), ?MODULE, {type, aliased_maybe_int, 0}
+        )
+    ),
     {ok, Spec} = spectra_openapi:endpoints_to_openapi(
         #{title => <<"BothMissing">>, version => <<"1.0.0">>},
-        [spectra_openapi:add_response(Endpoint, Response)],
+        [
+            spectra_openapi:add_response(Endpoint, Response),
+            AliasedNullEndpoint,
+            AliasedIntEndpoint
+        ],
         [pre_encoded]
     ),
     #{
@@ -1389,19 +1314,37 @@ both_missing_parameters_and_headers() ->
                     <<"responses">> := #{<<"204">> := #{<<"headers">> := Headers}}
                 }
             }
-        }
+        },
+        <<"components">> := #{<<"schemas">> := Components}
     } = Spec,
     ParamSchemas = #{Name => S || #{<<"name">> := Name, <<"schema">> := S} <- OutParams},
     ?assertEqual(
         #{
             <<"num">> => #{type => <<"integer">>},
+            <<"aliased_num">> => #{type => <<"integer">>},
             <<"status">> => #{type => <<"string">>, enum => [<<"active">>, <<"inactive">>]},
-            <<"empty">> => #{type => <<"null">>}
+            <<"aliased_status">> => #{
+                type => <<"string">>, enum => [<<"active">>, <<"inactive">>]
+            },
+            <<"empty">> => #{type => <<"null">>},
+            <<"aliased_empty">> => #{type => <<"null">>}
         },
         ParamSchemas
     ),
     ?assertEqual(
         #{<<"X-Num">> => #{<<"schema">> => #{type => <<"integer">>}}},
         Headers
+    ),
+    ExpectedAliasedInt =
+        case application:get_env(spectra, nil_fields) of
+            {ok, omit} -> #{type => <<"integer">>};
+            _ -> #{type => [<<"integer">>, <<"null">>]}
+        end,
+    ?assertMatch(
+        #{
+            <<"AliasedMissingOnly0">> := #{type := <<"null">>},
+            <<"AliasedMaybeInt0">> := ExpectedAliasedInt
+        },
+        Components
     ),
     validate_openapi(Spec).
