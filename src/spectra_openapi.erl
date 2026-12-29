@@ -741,14 +741,14 @@ format_cause({schema_name_clash, SchemaName, {Mod1, Ref1}, {Mod2, Ref2}}) ->
             [SchemaName, Mod1, Ref1, Mod2, Ref2]
         )
     };
-format_cause({duplicate_operation, endpoint, Path, Method}) ->
+format_cause({duplicate_operation, endpoint, Path, Method}) when is_atom(Method) ->
     #{
         general => io_lib:format(
             "duplicate endpoint operation for ~ts ~ts",
             [string:uppercase(atom_to_list(Method)), Path]
         )
     };
-format_cause({duplicate_operation, webhook, Name, Method}) ->
+format_cause({duplicate_operation, webhook, Name, Method}) when is_atom(Method) ->
     #{
         general => io_lib:format(
             "duplicate webhook operation for ~ts ~ts",
@@ -1388,41 +1388,48 @@ schema_component_name(_Module, TypeRef) ->
 -spec type_doc(spectra:type_info(), spectra:sp_type_or_ref(), spectra:sp_config()) ->
     spectra:type_doc().
 type_doc(TypeInfo, {type, Name, Arity}, Config) ->
-    type_doc(TypeInfo, spectra_type_info:get_type(TypeInfo, Name, Arity), Config);
+    sp_type_doc(TypeInfo, spectra_type_info:get_type(TypeInfo, Name, Arity), Config);
 type_doc(TypeInfo, {record, Name}, Config) ->
-    type_doc(TypeInfo, spectra_type_info:get_record(TypeInfo, Name), Config);
-type_doc(TypeInfo, #sp_user_type_ref{type_name = Name, arity = Arity} = Ref, Config) ->
+    sp_type_doc(TypeInfo, spectra_type_info:get_record(TypeInfo, Name), Config);
+type_doc(TypeInfo, Type, Config) ->
+    sp_type_doc(TypeInfo, Type, Config).
+
+-spec sp_type_doc(spectra:type_info(), spectra:sp_type(), spectra:sp_config()) ->
+    spectra:type_doc().
+sp_type_doc(TypeInfo, #sp_user_type_ref{type_name = Name, arity = Arity} = Ref, Config) ->
     Module = spectra_type_info:get_module(TypeInfo),
     Underlying =
         case maps:is_key({Module, {type, Name, Arity}}, Config#sp_config.codecs) of
-            true -> #{};
-            false -> type_doc(TypeInfo, spectra_type_info:get_type(TypeInfo, Name, Arity), Config)
+            true ->
+                #{};
+            false ->
+                sp_type_doc(TypeInfo, spectra_type_info:get_type(TypeInfo, Name, Arity), Config)
         end,
     maps:merge(Underlying, own_type_doc(Ref));
-type_doc(TypeInfo, #sp_rec_ref{record_name = Name} = Ref, Config) ->
+sp_type_doc(TypeInfo, #sp_rec_ref{record_name = Name} = Ref, Config) ->
     Module = spectra_type_info:get_module(TypeInfo),
     Underlying =
         case maps:is_key({Module, {record, Name}}, Config#sp_config.codecs) of
             true -> #{};
-            false -> type_doc(TypeInfo, spectra_type_info:get_record(TypeInfo, Name), Config)
+            false -> sp_type_doc(TypeInfo, spectra_type_info:get_record(TypeInfo, Name), Config)
         end,
     maps:merge(Underlying, own_type_doc(Ref));
-type_doc(_TypeInfo, #sp_remote_type{mfargs = {Mod, Name, _}, arity = Arity} = Ref, Config) ->
+sp_type_doc(_TypeInfo, #sp_remote_type{mfargs = {Mod, Name, _}, arity = Arity} = Ref, Config) ->
     Underlying =
         case maps:is_key({Mod, {type, Name, Arity}}, Config#sp_config.codecs) of
             true ->
                 #{};
             false ->
                 RemoteTypeInfo = spectra_module_types:get(Mod, Config),
-                type_doc(
+                sp_type_doc(
                     RemoteTypeInfo, spectra_type_info:get_type(RemoteTypeInfo, Name, Arity), Config
                 )
         end,
     maps:merge(Underlying, own_type_doc(Ref));
-type_doc(TypeInfo, #sp_type_with_variables{type = Inner} = Type, Config) ->
-    Underlying = type_doc(TypeInfo, Inner, Config),
+sp_type_doc(TypeInfo, #sp_type_with_variables{type = Inner} = Type, Config) ->
+    Underlying = sp_type_doc(TypeInfo, Inner, Config),
     maps:merge(Underlying, own_type_doc(Type));
-type_doc(TypeInfo, #sp_union{types = Types} = Union, Config) ->
+sp_type_doc(TypeInfo, #sp_union{types = Types} = Union, Config) ->
     Underlying =
         case
             lists:partition(
@@ -1433,11 +1440,11 @@ type_doc(TypeInfo, #sp_union{types = Types} = Union, Config) ->
                 Types
             )
         of
-            {[_MissingLiteral], [SingleType]} -> type_doc(TypeInfo, SingleType, Config);
+            {[_MissingLiteral], [SingleType]} -> sp_type_doc(TypeInfo, SingleType, Config);
             _ -> #{}
         end,
     maps:merge(Underlying, own_type_doc(Union));
-type_doc(_TypeInfo, Type, _Config) ->
+sp_type_doc(_TypeInfo, Type, _Config) ->
     own_type_doc(Type).
 
 -spec own_type_doc(spectra:sp_type()) -> spectra:type_doc().
