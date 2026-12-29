@@ -27,6 +27,7 @@ Tasks live in `mise.toml`; `mise tasks` lists them. After each change run `mise 
 ## Git Workflow
 
 - Never commit directly to `main`: it is protected and pushes are rejected. Work on a feature or release branch.
+- **PR descriptions lead with outcomes and short examples.** Open every PR with concrete before/after examples of the user-visible outcome, using at most 15 words of prose per example. Put internal details, touched symbols, tests, and verification briefly in a trailing `Notes` section.
 
 ## Lint Rules
 
