@@ -1654,3 +1654,132 @@ status_code_range_response_test() ->
 
 status_code_invalid_range_test() ->
     ?assertError(function_clause, spectra_openapi:response(<<"6XX">>, <<"Nope">>)).
+
+status_code_boundary_valid_test() ->
+    ?assertMatch(#{status_code := 100}, spectra_openapi:response(100, <<"Continue">>)),
+    ?assertMatch(#{status_code := 599}, spectra_openapi:response(599, <<"Network error">>)).
+
+status_code_out_of_range_test() ->
+    lists:foreach(
+        fun(Code) ->
+            ?assertError(function_clause, spectra_openapi:response(Code, <<"Invalid">>))
+        end,
+        [-1, 0, 99, 600, 999]
+    ).
+
+schema_name_clash_erlang_modules_test() ->
+    E1 = spectra_openapi:add_response(
+        spectra_openapi:endpoint(get, <<"/a">>),
+        spectra_openapi:response_with_body(
+            spectra_openapi:response(200, <<"A">>), ?MODULE, {type, user, 0}
+        )
+    ),
+    E2 = spectra_openapi:add_response(
+        spectra_openapi:endpoint(get, <<"/b">>),
+        spectra_openapi:response_with_body(
+            spectra_openapi:response(200, <<"B">>), openapi_endpoint_test, {type, user, 0}
+        )
+    ),
+    assert_openapi_badarg(
+        fun() ->
+            spectra_openapi:endpoints_to_openapi(
+                #{title => <<"API">>, version => <<"1.0.0">>}, [E1, E2], [pre_encoded]
+            )
+        end,
+        [<<"User0">>, atom_to_binary(?MODULE), <<"openapi_endpoint_test">>]
+    ).
+
+schema_name_clash_elixir_modules_test() ->
+    Mod1 = 'Elixir.OpenapiClashV1.User',
+    Mod2 = 'Elixir.OpenapiClashV2.User',
+    {ok, Mod1, Bin1} = spectra_test_compile:compile_module(
+        "-module('Elixir.OpenapiClashV1.User').\n"
+        "-export_type([t/0]).\n"
+        "-type t() :: binary().\n"
+    ),
+    {ok, Mod2, Bin2} = spectra_test_compile:compile_module(
+        "-module('Elixir.OpenapiClashV2.User').\n"
+        "-export_type([t/0]).\n"
+        "-type t() :: integer().\n"
+    ),
+    Path1 = spectra_test_compile:temp_beam_path("openapi_clash_v1_user"),
+    Path2 = spectra_test_compile:temp_beam_path("openapi_clash_v2_user"),
+    ok = file:write_file(Path1, Bin1),
+    ok = file:write_file(Path2, Bin2),
+    try
+        {module, Mod1} = code:load_binary(Mod1, Path1, Bin1),
+        {module, Mod2} = code:load_binary(Mod2, Path2, Bin2),
+        E1 = spectra_openapi:add_response(
+            spectra_openapi:endpoint(get, <<"/v1/user">>),
+            spectra_openapi:response_with_body(
+                spectra_openapi:response(200, <<"V1">>), Mod1, {type, t, 0}
+            )
+        ),
+        E2 = spectra_openapi:add_response(
+            spectra_openapi:endpoint(get, <<"/v2/user">>),
+            spectra_openapi:response_with_body(
+                spectra_openapi:response(200, <<"V2">>), Mod2, {type, t, 0}
+            )
+        ),
+        assert_openapi_badarg(
+            fun() ->
+                spectra_openapi:endpoints_to_openapi(
+                    #{title => <<"API">>, version => <<"1.0.0">>}, [E1, E2], [pre_encoded]
+                )
+            end,
+            [<<"User">>, atom_to_binary(Mod1), atom_to_binary(Mod2)]
+        )
+    after
+        code:purge(Mod1),
+        code:delete(Mod1),
+        code:purge(Mod2),
+        code:delete(Mod2),
+        file:delete(Path1),
+        file:delete(Path2)
+    end.
+
+duplicate_endpoint_operation_raises_test() ->
+    E1 = spectra_openapi:add_response(
+        spectra_openapi:endpoint(get, <<"/items">>),
+        spectra_openapi:response(200, <<"First">>)
+    ),
+    E2 = spectra_openapi:add_response(
+        spectra_openapi:endpoint(get, <<"/items">>),
+        spectra_openapi:response(200, <<"Second">>)
+    ),
+    assert_openapi_badarg(
+        fun() ->
+            spectra_openapi:endpoints_to_openapi(
+                #{title => <<"API">>, version => <<"1.0.0">>}, [E1, E2], [pre_encoded]
+            )
+        end,
+        [<<"GET">>, <<"/items">>]
+    ).
+
+duplicate_webhook_operation_raises_test() ->
+    W1 = spectra_openapi:webhook(<<"orderCreated">>, post),
+    W2 = spectra_openapi:webhook(<<"orderCreated">>, post),
+    assert_openapi_badarg(
+        fun() ->
+            spectra_openapi:to_openapi(
+                #{title => <<"API">>, version => <<"1.0.0">>}, [], [W1, W2], [pre_encoded]
+            )
+        end,
+        [<<"POST">>, <<"orderCreated">>]
+    ).
+
+assert_openapi_badarg(Fun, ExpectedSubstrings) ->
+    try Fun() of
+        Result ->
+            ?assert(false, io_lib:format("Expected badarg, got: ~p", [Result]))
+    catch
+        error:badarg:Stacktrace ->
+            #{general := Message} = spectra_openapi:format_error(badarg, Stacktrace),
+            BinMessage = unicode:characters_to_binary(Message),
+            lists:foreach(
+                fun(Expected) ->
+                    ?assertNotEqual(nomatch, binary:match(BinMessage, Expected), BinMessage)
+                end,
+                ExpectedSubstrings
+            )
+    end.
