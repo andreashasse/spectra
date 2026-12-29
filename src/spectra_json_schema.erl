@@ -311,9 +311,7 @@ can_be_json_key(_TypeInfo, #sp_simple_type{type = Type}, _Config) when
         Type =:= atom
 ->
     true;
-can_be_json_key(_TypeInfo, #sp_literal{value = Value}, _Config) when
-    is_atom(Value), not is_boolean(Value), Value =/= nil, Value =/= undefined
-->
+can_be_json_key(_TypeInfo, #sp_literal{value = Value}, _Config) when is_atom(Value) ->
     true;
 can_be_json_key(TypeInfo, #sp_union{types = Types}, Config) ->
     lists:all(fun(T) -> can_be_json_key(TypeInfo, T, Config) end, Types);
@@ -649,7 +647,7 @@ expand_to_literals(_Type, _TypeInfo, _Config) ->
 -spec extract_literal_value(spectra:sp_type()) -> {ok, term()} | {error, not_all_literals}.
 extract_literal_value(#sp_literal{value = Value}) when Value =:= undefined orelse Value =:= nil ->
     {ok, null};
-extract_literal_value(#sp_literal{value = Value}) when is_boolean(Value) ->
+extract_literal_value(#sp_literal{value = Value}) when Value =:= true orelse Value =:= false ->
     {ok, Value};
 extract_literal_value(#sp_literal{value = Value, binary_value = BinaryValue}) when is_atom(Value) ->
     {ok, BinaryValue};
@@ -667,7 +665,7 @@ infer_json_type(Types) ->
 
 literal_to_json_type(#sp_literal{value = Value}) when Value =:= undefined orelse Value =:= nil ->
     null;
-literal_to_json_type(#sp_literal{value = Value}) when is_boolean(Value) ->
+literal_to_json_type(#sp_literal{value = Value}) when Value =:= true orelse Value =:= false ->
     <<"boolean">>;
 literal_to_json_type(#sp_literal{value = Value}) when is_integer(Value) ->
     <<"integer">>;

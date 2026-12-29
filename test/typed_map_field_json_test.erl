@@ -21,6 +21,12 @@
 %% Type that reproduces property test failure
 -type binary_key_with_atom_literal() :: #{binary() := integer(), atom2 := #{}}.
 
+-type bool_key_union() :: true | false.
+-type bool_literal_key_map() :: #{true | false => binary()}.
+-type aliased_bool_literal_key_map() :: #{bool_key_union() => binary()}.
+-type int_literal_union_key_map() :: #{1 | 2 => binary()}.
+-type nil_or_atom_key_map() :: #{nil | atom() => binary()}.
+
 %%====================================================================
 %% decode Tests - JSON binary to Erlang term
 %%====================================================================
@@ -162,3 +168,43 @@ roundtrip_binary_key_with_atom_literal_test() ->
     JsonBinary = iolist_to_binary(Json),
     {ok, Decoded} = spectra:decode(json, ?MODULE, binary_key_with_atom_literal, JsonBinary),
     ?assertEqual(Data, Decoded).
+
+decode_bool_literal_key_map_test() ->
+    ?assertEqual(
+        {ok, #{true => <<"x">>}},
+        spectra:decode(json, ?MODULE, bool_literal_key_map, <<"{\"true\":\"x\"}">>)
+    ).
+
+roundtrip_bool_literal_key_map_test() ->
+    Data = #{true => <<"x">>, false => <<"y">>},
+    {ok, Json} = spectra:encode(json, ?MODULE, bool_literal_key_map, Data),
+    {ok, Decoded} = spectra:decode(json, ?MODULE, bool_literal_key_map, iolist_to_binary(Json)),
+    ?assertEqual(Data, Decoded).
+
+roundtrip_aliased_bool_literal_key_map_test() ->
+    Data = #{true => <<"x">>},
+    {ok, Json} = spectra:encode(json, ?MODULE, aliased_bool_literal_key_map, Data),
+    {ok, Decoded} = spectra:decode(
+        json, ?MODULE, aliased_bool_literal_key_map, iolist_to_binary(Json)
+    ),
+    ?assertEqual(Data, Decoded).
+
+decode_int_literal_union_key_map_test() ->
+    ?assertEqual(
+        {ok, #{1 => <<"x">>}},
+        spectra:decode(json, ?MODULE, int_literal_union_key_map, <<"{\"1\":\"x\"}">>)
+    ).
+
+roundtrip_int_literal_union_key_map_test() ->
+    Data = #{1 => <<"x">>, 2 => <<"y">>},
+    {ok, Json} = spectra:encode(json, ?MODULE, int_literal_union_key_map, Data),
+    {ok, Decoded} = spectra:decode(
+        json, ?MODULE, int_literal_union_key_map, iolist_to_binary(Json)
+    ),
+    ?assertEqual(Data, Decoded).
+
+decode_nil_or_atom_key_map_test() ->
+    ?assertEqual(
+        {ok, #{nil => <<"x">>, foo => <<"y">>}},
+        spectra:decode(json, ?MODULE, nil_or_atom_key_map, <<"{\"nil\":\"x\",\"foo\":\"y\"}">>)
+    ).

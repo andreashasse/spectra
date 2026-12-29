@@ -1151,7 +1151,7 @@ append_error_location(Errors, FieldName) ->
 map_field_type_from_json_list(TypeInfo, KeyType, ValueType, JsonList, Config) ->
     spectra_util:fold_until_error(
         fun({Key, Value}, {FieldsAcc, RemainingAcc}) ->
-            case do_from_json(TypeInfo, KeyType, Key, Config) of
+            case from_json_map_key(TypeInfo, KeyType, Key, Config) of
                 %% Untrusted JSON must never be able to inject keys that Elixir uses to
                 %% mark structs, exceptions and Ecto metadata through an atom key type.
                 {ok, ReservedKey} when
@@ -1186,6 +1186,74 @@ map_field_type_from_json_list(TypeInfo, KeyType, ValueType, JsonList, Config) ->
         {[], []},
         JsonList
     ).
+
+-spec from_json_map_key(
+    TypeInfo :: spectra:type_info(),
+    KeyType :: spectra:sp_type(),
+    Key :: json:decode_value(),
+    Config :: spectra:sp_config()
+) ->
+    {ok, dynamic()} | {error, [spectra:error()]}.
+from_json_map_key(
+    TypeInfo,
+    #sp_user_type_ref{type_name = TypeName, variables = Args, arity = Arity} = UserTypeRef,
+    Key,
+    Config
+) when is_atom(TypeName) ->
+    TypeRef = {type, TypeName, Arity},
+    Module = spectra_type_info:get_module(TypeInfo),
+    case
+        spectra_codec:try_codec_decode(
+            json, TypeInfo, Module, TypeRef, UserTypeRef, Key, Config
+        )
+    of
+        continue ->
+            Type = spectra_type_info:get_type(TypeInfo, TypeName, Arity),
+            TypeWithoutVars0 = spectra_util:apply_args(TypeInfo, Type, Args),
+            TypeWithoutVars = spectra_abstract_code:apply_ref_meta(
+                TypeWithoutVars0, UserTypeRef#sp_user_type_ref.meta
+            ),
+            from_json_map_key(TypeInfo, TypeWithoutVars, Key, Config);
+        Result ->
+            Result
+    end;
+from_json_map_key(
+    TypeInfo,
+    #sp_remote_type{mfargs = {Module, TypeName, Args}, arity = TypeArity} = RemoteRef,
+    Key,
+    Config
+) ->
+    TypeRef = {type, TypeName, TypeArity},
+    case
+        spectra_codec:try_codec_decode(
+            json, TypeInfo, Module, TypeRef, RemoteRef, Key, Config
+        )
+    of
+        continue ->
+            RemoteTypeInfo = spectra_module_types:get(Module, Config),
+            RemoteType = spectra_type_info:get_type(RemoteTypeInfo, TypeName, TypeArity),
+            TypeResolved0 = spectra_type:propagate_params(
+                RemoteRef, spectra_util:apply_args(RemoteTypeInfo, RemoteType, Args)
+            ),
+            TypeResolved = spectra_abstract_code:apply_ref_meta(
+                TypeResolved0, RemoteRef#sp_remote_type.meta
+            ),
+            from_json_map_key(RemoteTypeInfo, TypeResolved, Key, Config);
+        Result ->
+            Result
+    end;
+from_json_map_key(_TypeInfo, #sp_literal{value = Literal}, Literal, _Config) ->
+    {ok, Literal};
+from_json_map_key(
+    _TypeInfo, #sp_literal{value = Literal, binary_value = BinaryLiteral}, Key, _Config
+) when Literal =/= [], Key =:= BinaryLiteral ->
+    {ok, Literal};
+from_json_map_key(_TypeInfo, #sp_literal{} = Type, Key, _Config) ->
+    {error, [sp_error:type_mismatch(Type, Key)]};
+from_json_map_key(TypeInfo, #sp_union{} = Type, Key, Config) ->
+    union(fun from_json_map_key/4, TypeInfo, Type, Key, Config);
+from_json_map_key(TypeInfo, KeyType, Key, Config) ->
+    do_from_json(TypeInfo, KeyType, Key, Config).
 
 -spec record_from_json(
     TypeInfo :: spectra:type_info(),

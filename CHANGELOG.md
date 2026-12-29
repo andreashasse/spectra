@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Breaking**: Boolean literals (`true`, `false`) now encode as JSON booleans (`true` / `false`) instead of JSON strings (`"true"` / `"false"`), emit `{"enum": [true]}` / `{"enum": [false]}` in standalone JSON Schemas (matching unions and `allowed_values`), and no longer accept quoted JSON strings (`"true"`, `"false"`) in value position on decode. Integer literals, `nil`, and `undefined` also no longer decode from quoted JSON strings (`"1"`, `"nil"`, `"undefined"`) in value position, while typed literal map keys (such as `#{true | false => binary()}` and `#{1 | 2 => binary()}`) continue to match their JSON string key forms. Data previously encoded as `"true"` / `"false"` by older versions will now return a `type_mismatch` error on decode.
+
 ### Fixed
 - Top-level `spectra:encode/4,5` and `spectra:decode/4,5` calls for types handled by a custom `spectra_codec` now apply JSON encoding (`json:encode/1`) and JSON decoding (`json:decode/1`) according to the `pre_encoded` and `pre_decoded` options. Previously, top-level codec calls bypassed both steps, causing `decode` without `pre_decoded` to pass raw JSON binaries (and non-binary terms) directly to the codec and `encode` without `pre_encoded` to return unencoded Erlang terms (such as unquoted binaries for `spectra_calendar_codec`) instead of JSON `iodata()`.
 
