@@ -87,22 +87,42 @@ optional_atom_struct_decode_test() ->
     ),
     ?assertEqual({ok, #{name => <<"x">>}}, decode(optional_atom_struct, <<"{\"name\":\"x\"}">>)).
 
-explicit_literal_union_struct_decode_test() ->
-    ?assertEqual(
-        {ok, #{'__struct__' => mod_a, name => <<"x">>}},
+literal_union_struct_decode_rejects_struct_key_test() ->
+    ?assertMatch(
+        {error, [
+            #sp_error{
+                location = ['__struct__'],
+                type = type_mismatch,
+                ctx = #{message := <<"reserved key">>}
+            }
+        ]},
         decode(allowed_struct_union, <<"{\"__struct__\":\"mod_a\",\"name\":\"x\"}">>)
     ),
     ?assertMatch(
-        {error, [#sp_error{location = ['__struct__'], type = type_mismatch}]},
-        decode(allowed_struct_union, <<"{\"__struct__\":\"mod_c\",\"name\":\"x\"}">>)
-    ),
-    ?assertEqual(
-        {ok, #{'__struct__' => mod_a, name => <<"x">>}},
+        {error, [
+            #sp_error{
+                location = ['__struct__'],
+                type = type_mismatch,
+                ctx = #{message := <<"reserved key">>}
+            }
+        ]},
         decode(aliased_struct_union, <<"{\"__struct__\":\"mod_a\",\"name\":\"x\"}">>)
+    ).
+
+undefined_struct_key_decode_never_sets_struct_key_test() ->
+    ?assertMatch(
+        {error, [
+            #sp_error{
+                location = ['__struct__'],
+                type = type_mismatch,
+                ctx = #{message := <<"reserved key">>}
+            }
+        ]},
+        decode(undefined_struct_key, <<"{\"__struct__\":null,\"name\":\"x\"}">>)
     ),
     ?assertMatch(
-        {error, [#sp_error{location = ['__struct__'], type = type_mismatch}]},
-        decode(aliased_struct_union, <<"{\"__struct__\":\"mod_c\",\"name\":\"x\"}">>)
+        {error, [#sp_error{location = ['__struct__'], type = missing_data}]},
+        decode(undefined_struct_key, <<"{\"name\":\"x\"}">>)
     ).
 
 generic_struct_encode_keeps_struct_key_test() ->

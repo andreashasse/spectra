@@ -11,6 +11,7 @@
     optional_atom_struct/0,
     allowed_struct_union/0,
     aliased_struct_union/0,
+    undefined_struct_key/0,
     plain_map/0
 ]).
 
@@ -24,4 +25,5 @@
 -type optional_atom_struct() :: #{'__struct__' => atom(), name := binary()}.
 -type allowed_struct_union() :: #{'__struct__' := mod_a | mod_b, name := binary()}.
 -type aliased_struct_union() :: #{'__struct__' := allowed_mods(), name := binary()}.
+-type undefined_struct_key() :: #{'__struct__' := undefined, name := binary()}.
 -type plain_map() :: map().

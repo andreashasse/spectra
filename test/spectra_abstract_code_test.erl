@@ -2,6 +2,7 @@
 
 -include_lib("eunit/include/eunit.hrl").
 
+-include("../include/spectra.hrl").
 -include("../include/spectra_internal.hrl").
 
 -compile(nowarn_unused_type).
@@ -123,8 +124,14 @@ union_struct_encode_decode_schema_test() ->
         {ok, Json},
         spectra:encode(json, ?MODULE, {type, union_struct, 0}, Data, [pre_encoded])
     ),
-    ?assertEqual(
-        {ok, Data},
+    ?assertMatch(
+        {error, [
+            #sp_error{
+                location = ['__struct__'],
+                type = type_mismatch,
+                ctx = #{message := <<"reserved key">>}
+            }
+        ]},
         spectra:decode(json, ?MODULE, {type, union_struct, 0}, Json, [pre_decoded])
     ),
     ?assertMatch(
@@ -138,7 +145,13 @@ union_struct_encode_decode_schema_test() ->
         )
     ),
     ?assertMatch(
-        {error, [_]},
+        {error, [
+            #sp_error{
+                location = ['__struct__'],
+                type = type_mismatch,
+                ctx = #{message := <<"reserved key">>}
+            }
+        ]},
         spectra:decode(
             json,
             ?MODULE,
