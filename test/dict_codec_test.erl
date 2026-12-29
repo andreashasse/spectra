@@ -20,6 +20,7 @@ dict_codec_test_() ->
             fun(_) -> fun decode_non_map_input/0 end,
             fun(_) -> fun schema_word_counts/0 end,
             fun(_) -> fun roundtrip_word_counts/0 end,
+            fun(_) -> fun wire_roundtrip_word_counts/0 end,
             fun(_) -> fun nested_encode/0 end,
             fun(_) -> fun nested_decode/0 end
         ]}.
@@ -91,6 +92,14 @@ roundtrip_word_counts() ->
     D = dict:from_list([{<<"foo">>, 42}, {<<"bar">>, 7}]),
     {ok, Encoded} = spectra:encode(json, dict_codec_module, word_counts, D, [pre_encoded]),
     {ok, Decoded} = spectra:decode(json, dict_codec_module, word_counts, Encoded, [pre_decoded]),
+    ?assertEqual(lists:sort(dict:to_list(D)), lists:sort(dict:to_list(Decoded))).
+
+wire_roundtrip_word_counts() ->
+    D = dict:from_list([{<<"foo">>, 42}, {<<"bar">>, 7}]),
+    {ok, Encoded} = spectra:encode(json, dict_codec_module, word_counts, D),
+    {ok, Decoded} = spectra:decode(
+        json, dict_codec_module, word_counts, iolist_to_binary(Encoded)
+    ),
     ?assertEqual(lists:sort(dict:to_list(D)), lists:sort(dict:to_list(Decoded))).
 
 %% -----------------------------------------------------------------------

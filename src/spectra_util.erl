@@ -182,54 +182,34 @@ normalize_type_ref(TypeInfo, Atom) ->
     NamedTypes :: #{atom() => spectra:sp_type()}
 ) ->
     spectra:sp_type().
-type_replace_vars(_TypeInfo, #sp_var{name = Name}, NamedTypes) ->
+type_replace_vars(_TypeInfo, #sp_var{name = Name, meta = VarMeta}, NamedTypes) ->
     case NamedTypes of
         #{Name := Type} ->
-            Type;
+            merge_meta(Type, VarMeta);
         #{} ->
             erlang:error({type_variable_not_found, Name})
     end;
-type_replace_vars(TypeInfo, #sp_type_with_variables{type = Type}, NamedTypes) ->
-    case Type of
-        #sp_union{types = UnionTypes, meta = Meta} ->
-            #sp_union{
-                types =
-                    lists:map(
-                        fun(UnionType) ->
-                            type_replace_vars(TypeInfo, UnionType, NamedTypes)
-                        end,
-                        UnionTypes
-                    ),
-                meta = Meta
-            };
-        #sp_map{fields = Fields} = Map ->
-            Map#sp_map{
-                fields =
-                    lists:map(
-                        fun
-                            (#literal_map_field{val_type = FieldType} = Field) ->
-                                Field#literal_map_field{
-                                    val_type = type_replace_vars(TypeInfo, FieldType, NamedTypes)
-                                };
-                            (#typed_map_field{key_type = KeyType, val_type = ValueType} = Field) ->
-                                Field#typed_map_field{
-                                    key_type = type_replace_vars(TypeInfo, KeyType, NamedTypes),
-                                    val_type = type_replace_vars(TypeInfo, ValueType, NamedTypes)
-                                }
-                        end,
-                        Fields
-                    )
-            };
-        #sp_rec_ref{record_name = RecordName, field_types = RefFieldTypes, meta = RefMeta} ->
-            {ok, #sp_rec{fields = Fields} = Rec} = spectra_type_info:find_record(
-                TypeInfo, RecordName
-            ),
-            NewRec0 = Rec#sp_rec{fields = record_replace_vars(Fields, RefFieldTypes)},
-            NewRec = spectra_abstract_code:apply_ref_meta(NewRec0, RefMeta),
-            type_replace_vars(TypeInfo, NewRec, NamedTypes);
-        _ ->
-            type_replace_vars(TypeInfo, Type, NamedTypes)
-    end;
+type_replace_vars(TypeInfo, #sp_type_with_variables{type = Type, meta = Meta}, NamedTypes) ->
+    Replaced = type_replace_vars(TypeInfo, Type, NamedTypes),
+    merge_meta(Replaced, Meta);
+type_replace_vars(TypeInfo, #sp_map{fields = Fields} = Map, NamedTypes) ->
+    Map#sp_map{
+        fields =
+            lists:map(
+                fun
+                    (#literal_map_field{val_type = FieldType} = Field) ->
+                        Field#literal_map_field{
+                            val_type = type_replace_vars(TypeInfo, FieldType, NamedTypes)
+                        };
+                    (#typed_map_field{key_type = KeyType, val_type = ValueType} = Field) ->
+                        Field#typed_map_field{
+                            key_type = type_replace_vars(TypeInfo, KeyType, NamedTypes),
+                            val_type = type_replace_vars(TypeInfo, ValueType, NamedTypes)
+                        }
+                end,
+                Fields
+            )
+    };
 type_replace_vars(TypeInfo, #sp_rec{fields = Fields} = Rec, NamedTypes) ->
     Rec#sp_rec{
         fields =
@@ -242,36 +222,101 @@ type_replace_vars(TypeInfo, #sp_rec{fields = Fields} = Rec, NamedTypes) ->
                 Fields
             )
     };
-type_replace_vars(TypeInfo, #sp_list{type = ItemType, meta = Meta}, NamedTypes) ->
-    #sp_list{
-        type = type_replace_vars(TypeInfo, ItemType, NamedTypes),
-        meta = Meta
+type_replace_vars(TypeInfo, #sp_rec_ref{field_types = FieldTypes} = RecRef, NamedTypes) ->
+    RecRef#sp_rec_ref{
+        field_types = [
+            {FieldName, type_replace_vars(TypeInfo, FieldType, NamedTypes)}
+         || {FieldName, FieldType} <- FieldTypes
+        ]
     };
-type_replace_vars(TypeInfo, #sp_nonempty_list{type = ItemType, meta = Meta}, NamedTypes) ->
-    #sp_nonempty_list{
-        type = type_replace_vars(TypeInfo, ItemType, NamedTypes),
-        meta = Meta
-    };
-type_replace_vars(TypeInfo, #sp_union{types = Types, meta = Meta}, NamedTypes) ->
-    #sp_union{
-        types =
-            lists:map(
-                fun(T) -> type_replace_vars(TypeInfo, T, NamedTypes) end,
-                Types
-            ),
-        meta = Meta
+type_replace_vars(TypeInfo, #sp_user_type_ref{variables = Variables} = UserTypeRef, NamedTypes) ->
+    UserTypeRef#sp_user_type_ref{
+        variables = lists:map(
+            fun(Var) -> type_replace_vars(TypeInfo, Var, NamedTypes) end,
+            Variables
+        )
     };
 type_replace_vars(
-    TypeInfo, #sp_remote_type{mfargs = {Module, TypeName, Args}, meta = Meta}, NamedTypes
+    TypeInfo, #sp_remote_type{mfargs = {Module, TypeName, Args}} = RemoteType, NamedTypes
 ) ->
-    % Replace variables in Args with their actual types from NamedTypes
     ResolvedArgs = lists:map(
         fun(Arg) -> type_replace_vars(TypeInfo, Arg, NamedTypes) end,
         Args
     ),
-    % Return the remote type with resolved args, preserving module context and meta
-    #sp_remote_type{
-        mfargs = {Module, TypeName, ResolvedArgs}, arity = length(ResolvedArgs), meta = Meta
+    RemoteType#sp_remote_type{
+        mfargs = {Module, TypeName, ResolvedArgs}, arity = length(ResolvedArgs)
     };
-type_replace_vars(_TypeInfo, Type, #{}) ->
+type_replace_vars(_TypeInfo, #sp_tuple{fields = any} = Tuple, _NamedTypes) ->
+    Tuple;
+type_replace_vars(TypeInfo, #sp_tuple{fields = Fields} = Tuple, NamedTypes) when is_list(Fields) ->
+    Tuple#sp_tuple{
+        fields = lists:map(
+            fun(Field) -> type_replace_vars(TypeInfo, Field, NamedTypes) end,
+            Fields
+        )
+    };
+type_replace_vars(TypeInfo, #sp_function{args = any, return = Return} = Func, NamedTypes) ->
+    Func#sp_function{return = type_replace_vars(TypeInfo, Return, NamedTypes)};
+type_replace_vars(TypeInfo, #sp_function{args = Args, return = Return} = Func, NamedTypes) when
+    is_list(Args)
+->
+    Func#sp_function{
+        args = lists:map(
+            fun(Arg) -> type_replace_vars(TypeInfo, Arg, NamedTypes) end,
+            Args
+        ),
+        return = type_replace_vars(TypeInfo, Return, NamedTypes)
+    };
+type_replace_vars(TypeInfo, #sp_union{types = Types} = Union, NamedTypes) ->
+    Union#sp_union{
+        types =
+            lists:map(
+                fun(T) -> type_replace_vars(TypeInfo, T, NamedTypes) end,
+                Types
+            )
+    };
+type_replace_vars(TypeInfo, #sp_list{type = ItemType} = List, NamedTypes) ->
+    List#sp_list{
+        type = type_replace_vars(TypeInfo, ItemType, NamedTypes)
+    };
+type_replace_vars(TypeInfo, #sp_nonempty_list{type = ItemType} = List, NamedTypes) ->
+    List#sp_nonempty_list{
+        type = type_replace_vars(TypeInfo, ItemType, NamedTypes)
+    };
+type_replace_vars(
+    TypeInfo, #sp_maybe_improper_list{elements = Elements, tail = Tail} = List, NamedTypes
+) ->
+    List#sp_maybe_improper_list{
+        elements = type_replace_vars(TypeInfo, Elements, NamedTypes),
+        tail = type_replace_vars(TypeInfo, Tail, NamedTypes)
+    };
+type_replace_vars(
+    TypeInfo, #sp_nonempty_improper_list{elements = Elements, tail = Tail} = List, NamedTypes
+) ->
+    List#sp_nonempty_improper_list{
+        elements = type_replace_vars(TypeInfo, Elements, NamedTypes),
+        tail = type_replace_vars(TypeInfo, Tail, NamedTypes)
+    };
+type_replace_vars(_TypeInfo, #sp_simple_type{} = Type, _NamedTypes) ->
+    Type;
+type_replace_vars(_TypeInfo, #sp_literal{} = Type, _NamedTypes) ->
+    Type;
+type_replace_vars(_TypeInfo, #sp_range{} = Type, _NamedTypes) ->
     Type.
+
+-spec merge_meta(spectra:sp_type(), spectra:sp_type_meta()) -> spectra:sp_type().
+merge_meta(Type, ExtraMeta) when map_size(ExtraMeta) =:= 0 ->
+    Type;
+merge_meta(Type, ExtraMeta) ->
+    BaseMeta = spectra_type:get_meta(Type),
+    Merged0 = maps:merge(BaseMeta, ExtraMeta),
+    Merged =
+        case {BaseMeta, ExtraMeta} of
+            {#{doc := BaseDoc}, #{doc := ExtraDoc}} ->
+                Merged0#{doc => maps:merge(BaseDoc, ExtraDoc)};
+            {_, #{doc := ExtraDoc}} when map_size(ExtraDoc) =:= 0 ->
+                maps:remove(doc, Merged0);
+            _ ->
+                Merged0
+        end,
+    spectra_type:set_meta(Type, Merged).
