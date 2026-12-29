@@ -454,8 +454,7 @@ local_registered_continue_codec_keeps_missing_handling_test() ->
                 {ok, #{}},
                 {ok, #{f := undefined}},
                 #{
-                    properties := #{<<"f">> := #{type := [<<"string">>, <<"null">>]}},
-                    additionalProperties := false
+                    properties := #{<<"f">> := #{type := [<<"string">>, <<"null">>]}}
                 }
             },
             {

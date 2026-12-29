@@ -932,7 +932,12 @@ do_first(Fun, TypeInfo, [Type | Rest], Json, Config, ErrorsAcc) ->
 ) ->
     {ok, #{json:encode_value() => json:encode_value()}}
     | {error, [spectra:error()]}.
-map_from_json(TypeInfo, #sp_map{fields = MapFieldType, struct_name = StructName}, Json, Config) when
+map_from_json(
+    TypeInfo,
+    #sp_map{fields = MapFieldType, struct_name = StructName} = MapType,
+    Json,
+    Config
+) when
     is_map(Json)
 ->
     Defaults =
@@ -967,7 +972,10 @@ map_from_json(TypeInfo, #sp_map{fields = MapFieldType, struct_name = StructName}
         {ok, {LiteralMapFields, ConsumedKeys}} ->
             case TypedFields of
                 [] ->
-                    BuildResult(LiteralMapFields);
+                    case check_unknown_fields_map(MapType, ConsumedKeys, Json, Config) of
+                        ok -> BuildResult(LiteralMapFields);
+                        {error, _} = Err -> Err
+                    end;
                 _ ->
                     %% Phase 2: Process typed fields with remaining JSON entries
                     RemainingJsonList = maps:to_list(maps:without(ConsumedKeys, Json)),
@@ -979,8 +987,13 @@ map_from_json(TypeInfo, #sp_map{fields = MapFieldType, struct_name = StructName}
                             TypedFields
                         )
                     of
-                        {ok, {TypedMapFields, _FinalRemainingJsonList}} ->
-                            BuildResult(TypedMapFields ++ LiteralMapFields);
+                        {ok, {TypedMapFields, FinalRemainingJsonList}} ->
+                            case
+                                check_unknown_fields_list(MapType, FinalRemainingJsonList, Config)
+                            of
+                                ok -> BuildResult(TypedMapFields ++ LiteralMapFields);
+                                {error, _} = Err -> Err
+                            end;
                         {error, _} = Err ->
                             Err
                     end
@@ -1068,9 +1081,9 @@ map_literal_field_from_json(
 -spec map_typed_field_from_json(
     {spectra:type_info(), spectra:sp_config()},
     #typed_map_field{},
-    {[{dynamic(), dynamic()}], [{json:encode_value(), json:decode_value()}]}
+    {[{dynamic(), dynamic()}], [{binary(), json:decode_value()}]}
 ) ->
-    {ok, {[{dynamic(), dynamic()}], [{json:encode_value(), json:decode_value()}]}}
+    {ok, {[{dynamic(), dynamic()}], [{binary(), json:decode_value()}]}}
     | {error, [spectra:error()]}.
 map_typed_field_from_json(
     {TypeInfo, Config},
@@ -1188,7 +1201,10 @@ record_from_json(
 ) ->
     {ok, dynamic()} | {error, [spectra:error()]}.
 do_record_from_json(
-    TypeInfo, #sp_rec{name = RecordName, fields = RecordInfo, meta = Meta}, Json, Config
+    TypeInfo,
+    #sp_rec{name = RecordName, fields = RecordInfo, meta = Meta} = RecType,
+    Json,
+    Config
 ) when
     is_map(Json)
 ->
@@ -1227,11 +1243,42 @@ do_record_from_json(
         end
     end,
     case spectra_util:fold_until_error(Fun, {[], []}, RecordInfo) of
-        {ok, {Fields, _}} ->
-            {ok, list_to_tuple([RecordName | lists:reverse(Fields)])};
-        % TODO: Add config option to optionally error on extra fields
+        {ok, {Fields, ConsumedFields}} ->
+            case check_unknown_fields_map(RecType, ConsumedFields, Json, Config) of
+                ok -> {ok, list_to_tuple([RecordName | lists:reverse(Fields)])};
+                {error, _} = Err -> Err
+            end;
         {error, Errs} ->
             {error, Errs}
     end;
 do_record_from_json(_TypeInfo, Type, Json, _Config) ->
     {error, [sp_error:type_mismatch(Type, Json)]}.
+
+-spec check_unknown_fields_map(
+    #sp_rec{} | #sp_map{},
+    [binary()],
+    #{binary() => json:decode_value()},
+    spectra:sp_config()
+) -> ok | {error, [spectra:error()]}.
+check_unknown_fields_map(_Type, _ConsumedKeys, _Json, #sp_config{unknown_fields = ignore}) ->
+    ok;
+check_unknown_fields_map(
+    Type, ConsumedKeys, Json, #sp_config{unknown_fields = reject} = Config
+) ->
+    check_unknown_fields_list(Type, maps:to_list(maps:without(ConsumedKeys, Json)), Config).
+
+-spec check_unknown_fields_list(
+    #sp_rec{} | #sp_map{},
+    [{binary(), json:decode_value()}],
+    spectra:sp_config()
+) -> ok | {error, [spectra:error()]}.
+check_unknown_fields_list(_Type, _RemainingList, #sp_config{unknown_fields = ignore}) ->
+    ok;
+check_unknown_fields_list(_Type, [], _Config) ->
+    ok;
+check_unknown_fields_list(Type, RemainingList, #sp_config{unknown_fields = reject}) ->
+    Errors = [
+        sp_error:unknown_field(Type, Value, [Key])
+     || {Key, Value} <- lists:sort(RemainingList)
+    ],
+    {error, Errors}.

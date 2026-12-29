@@ -125,7 +125,6 @@ union_branch_keeps_doc_test() ->
     ?assertEqual(
         #{
             <<"type">> => <<"object">>,
-            <<"additionalProperties">> => false,
             <<"properties">> => #{<<"id">> => #{<<"type">> => <<"integer">>}},
             <<"required">> => [<<"id">>]
         },
@@ -234,6 +233,6 @@ undocumented_type_stays_bare_test() ->
     #{<<"properties">> := #{<<"plain">> := Plain}} = Schema,
     ?assertEqual(#{<<"type">> => <<"string">>}, Plain),
     ?assertEqual(
-        [<<"additionalProperties">>, <<"properties">>, <<"required">>, <<"type">>],
+        [<<"properties">>, <<"required">>, <<"type">>],
         lists:sort(maps:keys(maps:remove(<<"$schema">>, Schema)))
     ).
