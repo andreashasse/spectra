@@ -63,7 +63,7 @@ types_in_forms(Module, Forms) ->
     %% preceding __spectra_type_info__/0 is consumed normally, then drop the
     %% generated entry so the extracted type_info is identical whether or
     %% not spectra_transform was applied.
-    ExtractedNamedTypes = process_forms_with_docs(qualify_imported_records(Forms)),
+    ExtractedNamedTypes = process_forms_with_docs(qualify_native_records(Module, Forms)),
     NamedTypes = [T || T <- ExtractedNamedTypes, not is_generated_type_info_named_type(T)],
     Behaviours = [B || {attribute, _, behaviour, B} <- Forms],
     IsBehaviour =
@@ -416,62 +416,84 @@ type_in_form(_) ->
     false.
 
 -spec record_ref(list()) -> #sp_rec_ref{}.
-record_ref([{tuple, _, [{atom, _, Module}, {atom, _, RecordName}]}]) when
+record_ref([{tuple, _, [{atom, _, Module}, {atom, _, RecordName}]} | FieldTypes]) when
     is_atom(Module) andalso is_atom(RecordName)
 ->
-    %% Remote native record reference: #Module:RecordName{}
-    #sp_rec_ref{record_name = RecordName, field_types = [], module = Module};
+    case FieldTypes of
+        [] ->
+            #sp_rec_ref{record_name = RecordName, field_types = [], module = Module};
+        [_ | _] ->
+            %% The field types belong to the referring module, but the record is
+            %% resolved in the module that defines it.
+            erlang:error({not_supported, {native_record_field_types, Module, RecordName}})
+    end;
 record_ref(Attrs) ->
     {RecordName, FieldTypes} = record_field_types(Attrs),
     #sp_rec_ref{record_name = RecordName, field_types = FieldTypes}.
 
 -doc """
-Rewrites local references to native records imported with
-`-import_record(Module, [Name])` into remote references (`#Module:Name{}`),
-so they resolve against the module that defines the record.
+Rewrites the type forms so that they say which record they mean:
+
+- References to native records defined in `Module`, or imported with
+  `-import_record(Other, [Name])`, become remote references (`#Module:Name{}`),
+  so they resolve in the defining module wherever they end up, for example as an
+  argument to a type in a third module.
+- `record()` becomes a user type if the module defines a type with that name.
+  From OTP 29 the parser marks it as the built-in type even then.
 """.
--spec qualify_imported_records(list()) -> list().
-qualify_imported_records(Forms) ->
-    case
-        maps:from_list([
-            {Name, Module}
-         || {attribute, _, import_record, {Module, Names}} <- Forms,
+-spec qualify_native_records(module(), list()) -> list().
+qualify_native_records(Module, Forms) ->
+    Local = #{Name => Module || {attribute, _, native_record, {Name, _}} <- Forms},
+    Imported =
+        #{
+            Name => Other
+         || {attribute, _, import_record, {Other, Names}} <- Forms,
             Name <- Names
-        ])
-    of
-        Imports when map_size(Imports) =:= 0 ->
+        },
+    Defining = maps:merge(Local, Imported),
+    DefinesRecordType = lists:any(fun is_record_type_definition/1, Forms),
+    case map_size(Defining) =:= 0 andalso not DefinesRecordType of
+        true ->
             Forms;
-        Imports ->
-            [qualify_imported_records_in_form(Form, Imports) || Form <- Forms]
+        false ->
+            [qualify_records_in_form(Form, Defining, DefinesRecordType) || Form <- Forms]
     end.
 
--spec qualify_imported_records_in_form(term(), #{atom() => module()}) -> term().
-qualify_imported_records_in_form({attribute, _, Kind, _} = Form, Imports) when
+-spec is_record_type_definition(term()) -> boolean().
+is_record_type_definition({attribute, _, Kind, {record, _, []}}) ->
+    Kind =:= type orelse Kind =:= opaque orelse Kind =:= nominal;
+is_record_type_definition(_) ->
+    false.
+
+-spec qualify_records_in_form(term(), #{atom() => module()}, boolean()) -> term().
+qualify_records_in_form({attribute, _, Kind, _} = Form, Defining, DefinesRecordType) when
     Kind =:= type orelse Kind =:= opaque orelse Kind =:= nominal orelse
         Kind =:= spec orelse Kind =:= record orelse Kind =:= native_record
 ->
-    qualify_imported_record_refs(Form, Imports);
-qualify_imported_records_in_form(Form, _Imports) ->
+    qualify_records(Form, Defining, DefinesRecordType);
+qualify_records_in_form(Form, _Defining, _DefinesRecordType) ->
     Form.
 
--spec qualify_imported_record_refs(term(), #{atom() => module()}) -> term().
-qualify_imported_record_refs({type, A, record, [{atom, AN, Name}]} = Ref, Imports) ->
-    case Imports of
-        #{Name := Module} ->
-            {type, A, record, [{tuple, AN, [{atom, AN, Module}, {atom, AN, Name}]}]};
-        #{} ->
-            Ref
-    end;
-qualify_imported_record_refs(Tuple, Imports) when is_tuple(Tuple) ->
-    list_to_tuple(qualify_imported_record_refs_in_list(tuple_to_list(Tuple), Imports));
-qualify_imported_record_refs(List, Imports) when is_list(List) ->
-    qualify_imported_record_refs_in_list(List, Imports);
-qualify_imported_record_refs(Other, _Imports) ->
+-spec qualify_records(term(), #{atom() => module()}, boolean()) -> term().
+qualify_records({type, A, record, []}, _Defining, true) ->
+    {user_type, A, record, []};
+qualify_records({type, A, record, [{atom, AN, Name} = NameForm | FieldTypes]}, Defining, DefinesRT) ->
+    RecordForm =
+        case Defining of
+            #{Name := Module} -> {tuple, AN, [{atom, AN, Module}, NameForm]};
+            #{} -> NameForm
+        end,
+    {type, A, record, [RecordForm | qualify_records_in_list(FieldTypes, Defining, DefinesRT)]};
+qualify_records(Tuple, Defining, DefinesRecordType) when is_tuple(Tuple) ->
+    list_to_tuple(qualify_records_in_list(tuple_to_list(Tuple), Defining, DefinesRecordType));
+qualify_records(List, Defining, DefinesRecordType) when is_list(List) ->
+    qualify_records_in_list(List, Defining, DefinesRecordType);
+qualify_records(Other, _Defining, _DefinesRecordType) ->
     Other.
 
--spec qualify_imported_record_refs_in_list([term()], #{atom() => module()}) -> [term()].
-qualify_imported_record_refs_in_list(List, Imports) ->
-    [qualify_imported_record_refs(E, Imports) || E <- List].
+-spec qualify_records_in_list([term()], #{atom() => module()}, boolean()) -> [term()].
+qualify_records_in_list(List, Defining, DefinesRecordType) ->
+    [qualify_records(E, Defining, DefinesRecordType) || E <- List].
 
 -spec record_field_types(list()) -> {atom(), [spectra:record_field_arg()]}.
 record_field_types(Attrs) ->

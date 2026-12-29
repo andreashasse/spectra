@@ -162,15 +162,18 @@ record_replace_vars(RecordInfo, TypeArgs) ->
 
 -doc """
 Returns the type info that `RecordRef` is resolved in: `TypeInfo` itself for a
-record in the same module, or the defining module's type info for a remote
-native record reference (`#Module:Name{}`) or an imported native record.
+record in the same module, or the defining module's type info for a native
+record defined in another module.
 """.
 -spec record_ref_type_info(spectra:type_info(), #sp_rec_ref{}, spectra:sp_config()) ->
     spectra:type_info().
 record_ref_type_info(TypeInfo, #sp_rec_ref{module = undefined}, _Config) ->
     TypeInfo;
-record_ref_type_info(_TypeInfo, #sp_rec_ref{module = Module}, Config) ->
-    spectra_module_types:get(Module, Config).
+record_ref_type_info(TypeInfo, #sp_rec_ref{module = Module}, Config) ->
+    case spectra_type_info:get_module(TypeInfo) of
+        Module -> TypeInfo;
+        _ -> spectra_module_types:get(Module, Config)
+    end.
 
 -spec normalize_type_ref(spectra:type_info(), spectra:sp_type_or_ref() | atom()) ->
     spectra:sp_type_or_ref().

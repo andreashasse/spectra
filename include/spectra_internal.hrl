@@ -47,8 +47,8 @@
 -record(sp_rec_ref, {
     record_name :: spectra:user_type_name(),
     field_types :: [spectra:record_field_arg()],
-    %% undefined for a record in the module being resolved; set for a remote
-    %% native record reference (`#mod:name{}`) or an imported native record.
+    %% undefined for a tuple record, which is looked up in the module being
+    %% resolved; for a native record (OTP 29+), the module that defines it.
     module = undefined :: undefined | module(),
     meta = #{} :: spectra:sp_type_meta()
 }).

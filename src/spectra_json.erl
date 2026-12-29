@@ -462,14 +462,11 @@ record_to_json(
 ) when
     Module =/= undefined
 ->
-    case spectra_native_record:is_native_record(Record, Module, RecordName) of
-        true ->
-            FieldsData = [
-                spectra_native_record:get(N, Record)
-             || #sp_rec_field{name = N} <- Fields
-            ],
+    FieldNames = [N || #sp_rec_field{name = N} <- Fields],
+    case spectra_native_record:field_values(Record, Module, RecordName, FieldNames) of
+        {ok, FieldsData} ->
             record_fields_to_json(TypeInfo, RecordType, FieldsData, TypeArgs, Config);
-        false ->
+        error ->
             {error, [sp_error:type_mismatch(RecordType, Record, #{type_args => TypeArgs})]}
     end;
 record_to_json(
@@ -1249,9 +1246,31 @@ map_field_type_from_json_list(TypeInfo, KeyType, ValueType, JsonList, Config) ->
 record_from_json(
     TypeInfo, #sp_rec{} = ARec, Json, TypeArgs, Config
 ) ->
-    RecordInfo = spectra_util:record_replace_vars(ARec#sp_rec.fields, TypeArgs),
+    RecordInfo = spectra_util:record_replace_vars(record_fields(ARec), TypeArgs),
     NewRec = ARec#sp_rec{fields = RecordInfo},
     do_record_from_json(TypeInfo, NewRec, Json, Config).
+
+-doc """
+The fields of a record to decode. `only` needs the defaults of the excluded
+fields. For a native record they come from its definition, where the compiler has
+evaluated them.
+""".
+-spec record_fields(#sp_rec{}) -> [#sp_rec_field{}].
+record_fields(#sp_rec{
+    name = RecordName, fields = Fields, native_module = Module, meta = #{only := _}
+}) when
+    Module =/= undefined
+->
+    Defaults = spectra_native_record:defaults(Module, RecordName),
+    [
+        case Defaults of
+            #{Name := Default} -> Field#sp_rec_field{default = {value, Default}};
+            #{} -> Field#sp_rec_field{default = undefined}
+        end
+     || #sp_rec_field{name = Name} = Field <- Fields
+    ];
+record_fields(#sp_rec{fields = Fields}) ->
+    Fields.
 
 -spec do_record_from_json(
     TypeInfo :: spectra:type_info(),

@@ -426,7 +426,8 @@ can_be_json_key(
             ),
             can_be_json_key(RemoteTypeInfo, TypeResolved, Config)
     end;
-can_be_json_key(TypeInfo, #sp_rec_ref{record_name = RecordName} = RecordRef, Config) ->
+can_be_json_key(TypeInfo0, #sp_rec_ref{record_name = RecordName} = RecordRef, Config) ->
+    TypeInfo = spectra_util:record_ref_type_info(TypeInfo0, RecordRef, Config),
     TypeRef = {record, RecordName},
     Module = spectra_type_info:get_module(TypeInfo),
     codec_key_schema_class(
