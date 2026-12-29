@@ -8,7 +8,8 @@
     map_until_error/2,
     normalize_type_ref/2,
     type_replace_vars/3,
-    record_replace_vars/2
+    record_replace_vars/2,
+    record_ref_type_info/3
 ]).
 
 -ignore_xref([test_abs_code/1]).
@@ -158,6 +159,21 @@ record_replace_vars(RecordInfo, TypeArgs) ->
         RecordInfo,
         TypeArgs
     ).
+
+-doc """
+Returns the type info that `RecordRef` is resolved in: `TypeInfo` itself for a
+record in the same module, or the defining module's type info for a native
+record defined in another module.
+""".
+-spec record_ref_type_info(spectra:type_info(), #sp_rec_ref{}, spectra:sp_config()) ->
+    spectra:type_info().
+record_ref_type_info(TypeInfo, #sp_rec_ref{module = undefined}, _Config) ->
+    TypeInfo;
+record_ref_type_info(TypeInfo, #sp_rec_ref{module = Module}, Config) ->
+    case spectra_type_info:get_module(TypeInfo) of
+        Module -> TypeInfo;
+        _ -> spectra_module_types:get(Module, Config)
+    end.
 
 -spec normalize_type_ref(spectra:type_info(), spectra:sp_type_or_ref() | atom()) ->
     spectra:sp_type_or_ref().

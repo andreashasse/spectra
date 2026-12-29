@@ -86,16 +86,19 @@ to_json(
         Result ->
             Result
     end;
-to_json(TypeInfo, #sp_rec{} = RecordInfo, Record, Config) when is_tuple(Record) ->
+to_json(TypeInfo, #sp_rec{native_module = NativeModule} = RecordInfo, Record, Config) when
+    NativeModule =/= undefined orelse is_tuple(Record)
+->
     record_to_json(TypeInfo, RecordInfo, Record, [], Config);
 to_json(
-    TypeInfo,
+    TypeInfo0,
     #sp_rec_ref{record_name = RecordName, field_types = TypeArgs} = RecordRef,
     Record,
     Config
 ) when
     is_atom(RecordName)
 ->
+    TypeInfo = spectra_util:record_ref_type_info(TypeInfo0, RecordRef, Config),
     TypeRef = {record, RecordName},
     Module = spectra_type_info:get_module(TypeInfo),
     case
@@ -113,6 +116,7 @@ to_json(
     end;
 to_json(_TypeInfo, #sp_simple_type{type = NotSupported} = Type, _Data, _Config) when
     NotSupported =:= pid orelse
+        NotSupported =:= native_record orelse
         NotSupported =:= port orelse
         NotSupported =:= reference orelse
         NotSupported =:= bitstring orelse
@@ -451,12 +455,23 @@ map_typed_field_to_json_list(TypeInfo, KeyType, ValueType, DataList, Config) ->
     {ok, #{atom() => json:encode_value()}} | {error, [spectra:error()]}.
 record_to_json(
     TypeInfo,
-    #sp_rec{
-        name = RecordName,
-        fields = Fields,
-        arity = Arity,
-        meta = Meta
-    },
+    #sp_rec{name = RecordName, fields = Fields, native_module = Module} = RecordType,
+    Record,
+    TypeArgs,
+    Config
+) when
+    Module =/= undefined
+->
+    FieldNames = [N || #sp_rec_field{name = N} <- Fields],
+    case spectra_native_record:field_values(Record, Module, RecordName, FieldNames) of
+        {ok, FieldsData} ->
+            record_fields_to_json(TypeInfo, RecordType, FieldsData, TypeArgs, Config);
+        error ->
+            {error, [sp_error:type_mismatch(RecordType, Record, #{type_args => TypeArgs})]}
+    end;
+record_to_json(
+    TypeInfo,
+    #sp_rec{name = RecordName, arity = Arity} = RecordType,
     Record,
     TypeArgs,
     Config
@@ -466,6 +481,21 @@ record_to_json(
         tuple_size(Record) =:= Arity
 ->
     [RecordName | FieldsData] = tuple_to_list(Record),
+    record_fields_to_json(TypeInfo, RecordType, FieldsData, TypeArgs, Config);
+record_to_json(_TypeInfo, RecordType, Record, TypeArgs, _Config) ->
+    {error, [sp_error:type_mismatch(RecordType, Record, #{type_args => TypeArgs})]}.
+
+-spec record_fields_to_json(
+    TypeInfo :: spectra:type_info(),
+    RecordType :: #sp_rec{},
+    FieldsData :: [dynamic()],
+    TypeArgs :: [{atom(), spectra:sp_type()}],
+    Config :: spectra:sp_config()
+) ->
+    {ok, #{atom() => json:encode_value()}} | {error, [spectra:error()]}.
+record_fields_to_json(
+    TypeInfo, #sp_rec{fields = Fields, meta = Meta}, FieldsData, TypeArgs, Config
+) ->
     RecFieldTypes = spectra_util:record_replace_vars(Fields, TypeArgs),
     RecFieldTypesWithData0 = lists:zip(RecFieldTypes, FieldsData),
     RecFieldTypesWithData =
@@ -479,9 +509,7 @@ record_to_json(
             _ ->
                 RecFieldTypesWithData0
         end,
-    do_record_to_json(TypeInfo, RecFieldTypesWithData, Config);
-record_to_json(_TypeInfo, RecordType, Record, TypeArgs, _Config) ->
-    {error, [sp_error:type_mismatch(RecordType, Record, #{type_args => TypeArgs})]}.
+    do_record_to_json(TypeInfo, RecFieldTypesWithData, Config).
 
 -spec do_record_to_json(
     spectra:type_info(),
@@ -602,13 +630,14 @@ do_from_json(
 do_from_json(TypeInfo, #sp_rec{} = Rec, Json, Config) ->
     record_from_json(TypeInfo, Rec, Json, [], Config);
 do_from_json(
-    TypeInfo,
+    TypeInfo0,
     #sp_rec_ref{record_name = RecordName, field_types = TypeArgs} = RecordRef,
     Json,
     Config
 ) when
     is_atom(RecordName)
 ->
+    TypeInfo = spectra_util:record_ref_type_info(TypeInfo0, RecordRef, Config),
     TypeRef = {record, RecordName},
     Module = spectra_type_info:get_module(TypeInfo),
     case spectra_codec:try_codec_decode(json, TypeInfo, Module, TypeRef, RecordRef, Json, Config) of
@@ -630,6 +659,7 @@ do_from_json(TypeInfo, #sp_list{type = ListType} = Type, Data, Config) ->
     list_from_json(TypeInfo, ListType, Data, Type, Config);
 do_from_json(_TypeInfo, #sp_simple_type{type = NotSupported} = T, _Value, _Config) when
     NotSupported =:= pid orelse
+        NotSupported =:= native_record orelse
         NotSupported =:= port orelse
         NotSupported =:= reference orelse
         NotSupported =:= bitstring orelse
@@ -1216,9 +1246,31 @@ map_field_type_from_json_list(TypeInfo, KeyType, ValueType, JsonList, Config) ->
 record_from_json(
     TypeInfo, #sp_rec{} = ARec, Json, TypeArgs, Config
 ) ->
-    RecordInfo = spectra_util:record_replace_vars(ARec#sp_rec.fields, TypeArgs),
+    RecordInfo = spectra_util:record_replace_vars(record_fields(ARec), TypeArgs),
     NewRec = ARec#sp_rec{fields = RecordInfo},
     do_record_from_json(TypeInfo, NewRec, Json, Config).
+
+-doc """
+The fields of a record to decode. `only` needs the defaults of the excluded
+fields. For a native record they come from its definition, where the compiler has
+evaluated them.
+""".
+-spec record_fields(#sp_rec{}) -> [#sp_rec_field{}].
+record_fields(#sp_rec{
+    name = RecordName, fields = Fields, native_module = Module, meta = #{only := _}
+}) when
+    Module =/= undefined
+->
+    Defaults = spectra_native_record:defaults(Module, RecordName),
+    [
+        case Defaults of
+            #{Name := Default} -> Field#sp_rec_field{default = {value, Default}};
+            #{} -> Field#sp_rec_field{default = undefined}
+        end
+     || #sp_rec_field{name = Name} = Field <- Fields
+    ];
+record_fields(#sp_rec{fields = Fields}) ->
+    Fields.
 
 -spec do_record_from_json(
     TypeInfo :: spectra:type_info(),
@@ -1228,7 +1280,7 @@ record_from_json(
 ) ->
     {ok, dynamic()} | {error, [spectra:error()]}.
 do_record_from_json(
-    TypeInfo, #sp_rec{name = RecordName, fields = RecordInfo, meta = Meta}, Json, Config
+    TypeInfo, #sp_rec{fields = RecordInfo, meta = Meta} = Rec, Json, Config
 ) when
     is_map(Json)
 ->
@@ -1268,10 +1320,17 @@ do_record_from_json(
     end,
     case spectra_util:fold_until_error(Fun, {[], []}, RecordInfo) of
         {ok, {Fields, _}} ->
-            {ok, list_to_tuple([RecordName | lists:reverse(Fields)])};
+            {ok, build_record(Rec, lists:reverse(Fields))};
         % TODO: Add config option to optionally error on extra fields
         {error, Errs} ->
             {error, Errs}
     end;
 do_record_from_json(_TypeInfo, Type, Json, _Config) ->
     {error, [sp_error:type_mismatch(Type, Json)]}.
+
+-spec build_record(#sp_rec{}, [dynamic()]) -> dynamic().
+build_record(#sp_rec{name = RecordName, native_module = undefined}, FieldValues) ->
+    list_to_tuple([RecordName | FieldValues]);
+build_record(#sp_rec{name = RecordName, fields = Fields, native_module = Module}, FieldValues) ->
+    FieldNames = [N || #sp_rec_field{name = N} <- Fields],
+    spectra_native_record:create(Module, RecordName, lists:zip(FieldNames, FieldValues)).
