@@ -1455,7 +1455,7 @@ sp_type_doc(TypeInfo, #sp_union{types = Types} = Union, Config) ->
                 Types
             )
         of
-            {[_MissingLiteral], [SingleType]} -> sp_type_doc(TypeInfo, SingleType, Config);
+            {[_ | _], [SingleType]} -> sp_type_doc(TypeInfo, SingleType, Config);
             _ -> #{}
         end,
     maps:merge(Underlying, own_type_doc(Union));

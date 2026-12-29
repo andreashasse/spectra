@@ -51,3 +51,24 @@
 %% binary() with an invalid/unbalanced regex pattern (developer error; raises {invalid_string_pattern, ..., _})
 -spectra(#{type_parameters => #{pattern => <<"[invalid">>}}).
 -type invalid_pattern_binary() :: binary().
+
+-type plain_binary() :: binary().
+
+-type plain_nonempty_binary() :: nonempty_binary().
+
+-type binary_map() :: #{text := binary()}.
+
+-spectra(#{type_parameters => #{min_length => 1, max_length => 1}}).
+-type single_codepoint_binary() :: binary().
+
+-spectra(#{type_parameters => #{min_length => 7, max_length => 7}}).
+-type exact_seven_binary() :: binary().
+
+-spectra(#{type_parameters => #{min_length => 2, max_length => 5}}).
+-type bounded_string() :: string().
+
+-spectra(#{type_parameters => #{min_length => 1, max_length => 1}}).
+-type single_codepoint_string() :: string().
+
+-spectra(#{type_parameters => #{min_length => 7, max_length => 7}}).
+-type exact_seven_string() :: string().

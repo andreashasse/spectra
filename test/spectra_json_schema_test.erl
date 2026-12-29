@@ -44,6 +44,25 @@ validate_with_python(Schema) ->
 -type optional_enum_with_nil() :: admin | user | nil.
 %% Mixed-type enum literal (different types)
 -type mixed_enum() :: admin | 42 | true.
+%% Unions with multiple missing literals, missing-only, aliases, and duplicate enum entries
+-type optional_both_missing() :: integer() | undefined | nil.
+-type optional_dup_missing() :: integer() | undefined | undefined.
+-type optional_multi_both_missing() :: integer() | string() | undefined | nil.
+-type optional_enum_both_missing() :: admin | user | undefined | nil.
+-type missing_only_union() :: undefined | nil.
+-type dup_undefined_union() :: undefined | undefined.
+-type alias_undef() :: undefined.
+-type alias_nil() :: nil.
+-type aliased_missing_only_union() :: alias_undef() | alias_nil().
+-type aliased_missing_with_literal() :: alias_undef() | foo.
+-type aliased_maybe_int() :: integer() | alias_undef().
+-type aliased_maybe_enum() :: active | inactive | alias_undef().
+-type optional_foo_alias() :: foo | undefined.
+-type nested_optional_enum() :: bar | optional_foo_alias().
+-type base_enum() :: foo | bar.
+-type overlapping_enum() :: base_enum() | foo.
+-type overlapping_optional_enum() :: base_enum() | foo | undefined | nil.
+-type duplicate_mixed_enum() :: foo | 1 | foo | 1 | true | true.
 %% Map types
 -type my_map() :: #{name := string(), age := integer()}.
 %% Exact (`:=`) field whose type can be missing must not be required,
@@ -645,3 +664,184 @@ error_handling_test() ->
     ?assertError(
         _, spectra:schema(json_schema, ?MODULE, {record, non_existent_record}, [pre_encoded])
     ).
+
+multiple_missing_literals_union_test() ->
+    BothMissingSchema = spectra:schema(
+        json_schema, ?MODULE, {type, optional_both_missing, 0}, [pre_encoded]
+    ),
+    ?assertEqual(
+        #{
+            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
+            type => [<<"integer">>, <<"null">>]
+        },
+        BothMissingSchema
+    ),
+    validate_with_python(BothMissingSchema),
+
+    DupMissingSchema = spectra:schema(
+        json_schema, ?MODULE, {type, optional_dup_missing, 0}, [pre_encoded]
+    ),
+    ?assertEqual(
+        #{
+            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
+            type => [<<"integer">>, <<"null">>]
+        },
+        DupMissingSchema
+    ),
+    validate_with_python(DupMissingSchema),
+
+    MultiBothMissingSchema = spectra:schema(
+        json_schema, ?MODULE, {type, optional_multi_both_missing, 0}, [pre_encoded]
+    ),
+    ?assertEqual(
+        #{
+            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
+            anyOf => [#{type => <<"integer">>}, #{type => <<"string">>}, #{type => <<"null">>}]
+        },
+        MultiBothMissingSchema
+    ),
+    validate_with_python(MultiBothMissingSchema),
+
+    EnumBothMissingSchema = spectra:schema(
+        json_schema, ?MODULE, {type, optional_enum_both_missing, 0}, [pre_encoded]
+    ),
+    ?assertEqual(
+        #{
+            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
+            anyOf => [
+                #{type => <<"string">>, enum => [<<"admin">>, <<"user">>]},
+                #{type => <<"null">>}
+            ]
+        },
+        EnumBothMissingSchema
+    ),
+    validate_with_python(EnumBothMissingSchema).
+
+missing_only_union_test() ->
+    Expected = #{
+        '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
+        type => <<"null">>
+    },
+    MissingOnlySchema = spectra:schema(
+        json_schema, ?MODULE, {type, missing_only_union, 0}, [pre_encoded]
+    ),
+    ?assertEqual(Expected, MissingOnlySchema),
+    validate_with_python(MissingOnlySchema),
+
+    DupUndefinedSchema = spectra:schema(
+        json_schema, ?MODULE, {type, dup_undefined_union, 0}, [pre_encoded]
+    ),
+    ?assertEqual(Expected, DupUndefinedSchema),
+    validate_with_python(DupUndefinedSchema).
+
+aliased_missing_literal_union_test() ->
+    SchemaHeader = '$schema',
+    NullSchema = #{
+        SchemaHeader => <<"https://json-schema.org/draft/2020-12/schema">>,
+        type => <<"null">>
+    },
+    StandaloneSchema = spectra:schema(json_schema, ?MODULE, {type, alias_undef, 0}, [pre_encoded]),
+    ?assertEqual(NullSchema, StandaloneSchema),
+    validate_with_python(StandaloneSchema),
+
+    AliasedMissingOnlySchema = spectra:schema(
+        json_schema, ?MODULE, {type, aliased_missing_only_union, 0}, [pre_encoded]
+    ),
+    ?assertEqual(NullSchema, AliasedMissingOnlySchema),
+    validate_with_python(AliasedMissingOnlySchema),
+
+    AliasedWithLiteralSchema = spectra:schema(
+        json_schema, ?MODULE, {type, aliased_missing_with_literal, 0}, [pre_encoded]
+    ),
+    ?assertEqual(
+        #{
+            SchemaHeader => <<"https://json-schema.org/draft/2020-12/schema">>,
+            anyOf => [#{enum => [<<"foo">>]}, #{type => <<"null">>}]
+        },
+        AliasedWithLiteralSchema
+    ),
+    validate_with_python(AliasedWithLiteralSchema),
+
+    AliasedMaybeIntSchema = spectra:schema(
+        json_schema, ?MODULE, {type, aliased_maybe_int, 0}, [pre_encoded]
+    ),
+    ?assertEqual(
+        #{
+            SchemaHeader => <<"https://json-schema.org/draft/2020-12/schema">>,
+            type => [<<"integer">>, <<"null">>]
+        },
+        AliasedMaybeIntSchema
+    ),
+    validate_with_python(AliasedMaybeIntSchema),
+
+    AliasedMaybeEnumSchema = spectra:schema(
+        json_schema, ?MODULE, {type, aliased_maybe_enum, 0}, [pre_encoded]
+    ),
+    ?assertEqual(
+        #{
+            SchemaHeader => <<"https://json-schema.org/draft/2020-12/schema">>,
+            anyOf => [
+                #{type => <<"string">>, enum => [<<"active">>, <<"inactive">>]},
+                #{type => <<"null">>}
+            ]
+        },
+        AliasedMaybeEnumSchema
+    ),
+    validate_with_python(AliasedMaybeEnumSchema),
+
+    NestedOptionalEnumSchema = spectra:schema(
+        json_schema, ?MODULE, {type, nested_optional_enum, 0}, [pre_encoded]
+    ),
+    ?assertEqual(
+        #{
+            SchemaHeader => <<"https://json-schema.org/draft/2020-12/schema">>,
+            anyOf => [
+                #{type => <<"string">>, enum => [<<"bar">>, <<"foo">>]},
+                #{type => <<"null">>}
+            ]
+        },
+        NestedOptionalEnumSchema
+    ),
+    validate_with_python(NestedOptionalEnumSchema).
+
+enum_deduplication_test() ->
+    OverlappingEnumSchema = spectra:schema(
+        json_schema, ?MODULE, {type, overlapping_enum, 0}, [pre_encoded]
+    ),
+    ?assertEqual(
+        #{
+            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
+            type => <<"string">>,
+            enum => [<<"foo">>, <<"bar">>]
+        },
+        OverlappingEnumSchema
+    ),
+    validate_with_python(OverlappingEnumSchema),
+
+    OverlappingOptionalEnumSchema = spectra:schema(
+        json_schema, ?MODULE, {type, overlapping_optional_enum, 0}, [pre_encoded]
+    ),
+    ?assertEqual(
+        #{
+            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
+            anyOf => [
+                #{type => <<"string">>, enum => [<<"foo">>, <<"bar">>]},
+                #{type => <<"null">>}
+            ]
+        },
+        OverlappingOptionalEnumSchema
+    ),
+    validate_with_python(OverlappingOptionalEnumSchema),
+
+    DuplicateMixedEnumSchema = spectra:schema(
+        json_schema, ?MODULE, {type, duplicate_mixed_enum, 0}, [pre_encoded]
+    ),
+    ?assertEqual(
+        #{
+            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
+            enum => [<<"foo">>, 1, true]
+        },
+        DuplicateMixedEnumSchema
+    ),
+    ?assertNot(maps:is_key(type, DuplicateMixedEnumSchema)),
+    validate_with_python(DuplicateMixedEnumSchema).
