@@ -145,7 +145,7 @@ do_to_schema(
                     RecordType1, RecordRef#sp_rec_ref.meta
                 ),
             Schema = record_to_schema_internal(TypeInfo, RecordType, Config),
-            merge_base_record_doc_into_schema(TypeInfo, RecordType, RecordRef, Schema, Config);
+            merge_base_record_doc_into_schema(TypeInfo, RecordType, FieldTypes, Schema, Config);
         Schema ->
             Schema
     end;
@@ -705,7 +705,7 @@ get_inline_doc(Type) ->
 merge_type_doc_into_schema(TypeInfo, Type, Schema, Config) ->
     case get_inline_doc(Type) of
         {ok, Doc} ->
-            maps:merge(Schema, normalize_doc_for_json_schema(TypeInfo, Type, Doc, Config));
+            maps:merge(Schema, normalize_doc_for_json_schema(TypeInfo, Type, Doc, strict, Config));
         error ->
             Schema
     end.
@@ -713,35 +713,27 @@ merge_type_doc_into_schema(TypeInfo, Type, Schema, Config) ->
 -spec merge_base_record_doc_into_schema(
     spectra:type_info(),
     #sp_rec{},
-    #sp_rec_ref{},
+    [spectra:record_field_arg()],
     json_schema_object(),
     spectra:sp_config()
 ) ->
     json_schema_object().
-merge_base_record_doc_into_schema(TypeInfo, RecordType, RecordRef, Schema, Config) ->
+merge_base_record_doc_into_schema(TypeInfo, RecordType, [], Schema, Config) ->
+    merge_type_doc_into_schema(TypeInfo, RecordType, Schema, Config);
+merge_base_record_doc_into_schema(TypeInfo, RecordType, [_ | _], Schema, Config) ->
     case get_inline_doc(RecordType) of
-        {ok, BaseDoc} ->
-            Doc =
-                case has_doc_examples(RecordRef) of
-                    true -> maps:without([examples, examples_function], BaseDoc);
-                    false -> BaseDoc
-                end,
-            maps:merge(Schema, normalize_doc_for_json_schema(TypeInfo, RecordType, Doc, Config));
+        {ok, Doc} ->
+            maps:merge(
+                Schema, normalize_doc_for_json_schema(TypeInfo, RecordType, Doc, filter, Config)
+            );
         error ->
             Schema
     end.
 
--spec has_doc_examples(spectra:sp_type()) -> boolean().
-has_doc_examples(Type) ->
-    case get_inline_doc(Type) of
-        {ok, Doc} -> is_map_key(examples, Doc) orelse is_map_key(examples_function, Doc);
-        error -> false
-    end.
-
 -spec normalize_doc_for_json_schema(
-    spectra:type_info(), spectra:sp_type(), spectra:type_doc(), spectra:sp_config()
+    spectra:type_info(), spectra:sp_type(), spectra:type_doc(), strict | filter, spectra:sp_config()
 ) -> json_schema_object().
-normalize_doc_for_json_schema(TypeInfo, Type, Doc, Config) ->
+normalize_doc_for_json_schema(TypeInfo, Type, Doc, ExampleMode, Config) ->
     maps:fold(
         fun
             (title, Value, Acc) when is_binary(Value) ->
@@ -751,14 +743,30 @@ normalize_doc_for_json_schema(TypeInfo, Type, Doc, Config) ->
             (deprecated, Value, Acc) when is_boolean(Value) ->
                 Acc#{deprecated => Value};
             (examples, ExampleTerms, Acc) when is_list(ExampleTerms) ->
-                Acc#{examples => convert_examples(TypeInfo, Type, ExampleTerms, Config)};
+                add_converted_examples(TypeInfo, Type, ExampleTerms, ExampleMode, Acc, Config);
             (examples_function, {Module, Function, Args}, Acc) ->
                 ExampleTerms = erlang:apply(Module, Function, Args),
-                Acc#{examples => convert_examples(TypeInfo, Type, ExampleTerms, Config)}
+                add_converted_examples(TypeInfo, Type, ExampleTerms, ExampleMode, Acc, Config)
         end,
         #{},
         Doc
     ).
+
+-spec add_converted_examples(
+    spectra:type_info(),
+    spectra:sp_type(),
+    [dynamic()],
+    strict | filter,
+    json_schema_object(),
+    spectra:sp_config()
+) -> json_schema_object().
+add_converted_examples(TypeInfo, Type, ExampleTerms, strict, Acc, Config) ->
+    Acc#{examples => convert_examples(TypeInfo, Type, ExampleTerms, Config)};
+add_converted_examples(TypeInfo, Type, ExampleTerms, filter, Acc, Config) ->
+    case filter_examples(TypeInfo, Type, ExampleTerms, Config) of
+        [] -> Acc;
+        Examples -> Acc#{examples => Examples}
+    end.
 
 -spec apply_string_constraints(json_schema_object(), spectra:sp_type()) ->
     json_schema_object().
@@ -789,6 +797,9 @@ apply_string_params(Base, Params) when is_map(Params) ->
 apply_string_params(_Base, Params) ->
     erlang:error({invalid_string_constraints, Params}).
 
+-spec convert_examples(
+    spectra:type_info(), spectra:sp_type(), [dynamic()], spectra:sp_config()
+) -> [json:encode_value()].
 convert_examples(TypeInfo, Type, ExampleTerms, Config) ->
     lists:map(
         fun(Term) ->
@@ -797,6 +808,20 @@ convert_examples(TypeInfo, Type, ExampleTerms, Config) ->
                     JsonValue;
                 {error, Errs} ->
                     erlang:error({invalid_example, Type, Term, Errs})
+            end
+        end,
+        ExampleTerms
+    ).
+
+-spec filter_examples(
+    spectra:type_info(), spectra:sp_type(), [dynamic()], spectra:sp_config()
+) -> [json:encode_value()].
+filter_examples(TypeInfo, Type, ExampleTerms, Config) ->
+    lists:filtermap(
+        fun(Term) ->
+            case spectra_json:to_json(TypeInfo, Type, Term, Config) of
+                {ok, JsonValue} -> {true, JsonValue};
+                {error, _Errs} -> false
             end
         end,
         ExampleTerms
