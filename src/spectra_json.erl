@@ -159,9 +159,9 @@ to_json(TypeInfo, #sp_map{struct_name = StructName} = Map, Data, Config) when is
             map_to_json(TypeInfo, Map, Data, Config);
         _ ->
             %% For Elixir structs, we expect the data to have the __struct__ field
-            case maps:get('__struct__', Data, undefined) of
-                StructName ->
-                    map_to_json(TypeInfo, Map, Data, Config);
+            case maps:take('__struct__', Data) of
+                {StructName, CleanData} ->
+                    map_to_json(TypeInfo, Map, CleanData, Config);
                 _ ->
                     {error, [
                         sp_error:type_mismatch(Map, Data, #{message => <<"Struct mismatch">>})
@@ -252,20 +252,27 @@ list_to_json(TypeInfo, #sp_list{type = Type} = ListType, Data, Config) when is_l
 ) ->
     {ok, json:encode_value()} | {error, [spectra:error()]}.
 map_to_json(TypeInfo, #sp_map{fields = Fields}, Data, Config) ->
-    %% Check if this is an Elixir struct and remove __struct__ field for JSON serialization
-    DataWithoutStruct =
-        case maps:take('__struct__', Data) of
-            {_StructName, CleanData} ->
-                CleanData;
-            error ->
-                Data
+    DataForFields =
+        case has_struct_literal_field(Fields) of
+            true -> Data;
+            false -> maps:remove('__struct__', Data)
         end,
-    case map_fields_to_json(TypeInfo, Fields, DataWithoutStruct, Config) of
+    case map_fields_to_json(TypeInfo, Fields, DataForFields, Config) of
         {ok, MapFields} ->
             {ok, maps:from_list(MapFields)};
         {error, Errors} ->
             {error, Errors}
     end.
+
+-spec has_struct_literal_field([spectra:map_field()]) -> boolean().
+has_struct_literal_field(Fields) ->
+    lists:any(
+        fun
+            (#literal_map_field{name = '__struct__'}) -> true;
+            (_) -> false
+        end,
+        Fields
+    ).
 
 -spec map_fields_to_json(
     TypeInfo :: spectra:type_info(),
@@ -1067,6 +1074,32 @@ map_from_json(_TypeInfo, MapType, Json, _Config) ->
     {[{atom() | integer(), dynamic()}], [binary()]}
 ) ->
     {ok, {[{atom() | integer(), dynamic()}], [binary()]}} | {error, [spectra:error()]}.
+map_literal_field_from_json(
+    {_TypeInfo, Json, _Defaults, _Config},
+    #literal_map_field{
+        kind = Kind,
+        name = '__struct__',
+        binary_name = BinaryName,
+        val_type = FieldType
+    } = Type,
+    {FieldsAcc, ConsumedKeys}
+) ->
+    case Json of
+        #{BinaryName := FieldData} ->
+            {error, [
+                sp_error:append_location(
+                    sp_error:type_mismatch(FieldType, FieldData, #{
+                        message => <<"reserved key">>
+                    }),
+                    '__struct__'
+                )
+            ]};
+        #{} when Kind =:= assoc ->
+            {ok, {FieldsAcc, ConsumedKeys}};
+        #{} ->
+            Remainder = maps:without(ConsumedKeys, Json),
+            {error, [sp_error:missing_data(Type, Remainder, ['__struct__'])]}
+    end;
 map_literal_field_from_json(
     {TypeInfo, Json, Defaults, Config},
     #literal_map_field{

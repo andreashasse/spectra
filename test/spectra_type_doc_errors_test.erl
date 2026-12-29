@@ -237,3 +237,33 @@ only_with_non_atom_elements_errors_test() ->
         spectra_abstract_code:types_in_module_path(TempFile)
     ),
     file:delete(TempFile).
+
+record_only_not_a_list_errors_test() ->
+    Code =
+        "-module(test_rec_only_not_a_list).\n"
+        "-compile(nowarn_unused_record).\n"
+        "-spectra(#{only => not_a_list}).\n"
+        "-record(r, {name :: binary()}).\n",
+    {ok, test_rec_only_not_a_list, BeamBinary} = spectra_test_compile:compile_module(Code),
+    TempFile = spectra_test_compile:temp_beam_path("test_rec_only_not_a_list"),
+    ok = file:write_file(TempFile, BeamBinary),
+    ?assertError(
+        {invalid_spectra_field, only, not_a_list},
+        spectra_abstract_code:types_in_module_path(TempFile)
+    ),
+    file:delete(TempFile).
+
+record_only_with_non_atom_elements_errors_test() ->
+    Code =
+        "-module(test_rec_only_non_atom_elements).\n"
+        "-compile(nowarn_unused_record).\n"
+        "-spectra(#{only => [name, 42]}).\n"
+        "-record(r, {name :: binary()}).\n",
+    {ok, test_rec_only_non_atom_elements, BeamBinary} = spectra_test_compile:compile_module(Code),
+    TempFile = spectra_test_compile:temp_beam_path("test_rec_only_non_atom_elements"),
+    ok = file:write_file(TempFile, BeamBinary),
+    ?assertError(
+        {invalid_spectra_field, only, [name, 42]},
+        spectra_abstract_code:types_in_module_path(TempFile)
+    ),
+    file:delete(TempFile).

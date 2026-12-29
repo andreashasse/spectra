@@ -3,6 +3,7 @@
 -include_lib("eunit/include/eunit.hrl").
 
 -include("../include/spectra.hrl").
+-include("../include/spectra_internal.hrl").
 
 -compile(nowarn_unused_type).
 
@@ -21,6 +22,9 @@ validate_with_python(Schema) ->
 -type int_literal_optional_map() :: #{1 => binary(), 2 => atom()}.
 -type mixed_int_atom_keys() :: #{1 := binary(), foo := integer()}.
 -type nested_int_key_map() :: #{outer := #{1 := binary(), 2 := integer()}}.
+-type neg_int_literal_key_map() :: #{-1 := binary(), -42 => integer()}.
+-type expr_int_key_map() :: #{-(1 + 2) := binary(), +4 => atom()}.
+-type nil_key_map() :: #{[] := binary()}.
 
 %%====================================================================
 %% JSON Encoding Tests - Integer keys should become strings in JSON
@@ -227,3 +231,98 @@ schema_nested_int_key_map_test() ->
         OuterSchema
     ),
     validate_with_python(Schema).
+
+neg_and_expr_int_key_extraction_test() ->
+    TypeInfo = spectra_abstract_code:types_in_module(?MODULE),
+    ?assertMatch(
+        #sp_map{
+            fields = [
+                #literal_map_field{kind = exact, name = -1, binary_name = <<"-1">>},
+                #literal_map_field{kind = assoc, name = -42, binary_name = <<"-42">>}
+            ]
+        },
+        spectra_type_info:get_type(TypeInfo, neg_int_literal_key_map, 0)
+    ),
+    ?assertMatch(
+        #sp_map{
+            fields = [
+                #literal_map_field{kind = exact, name = -3, binary_name = <<"-3">>},
+                #literal_map_field{kind = assoc, name = 4, binary_name = <<"4">>}
+            ]
+        },
+        spectra_type_info:get_type(TypeInfo, expr_int_key_map, 0)
+    ),
+    ?assertMatch(
+        #sp_map{
+            fields = [
+                #typed_map_field{
+                    kind = exact,
+                    key_type = #sp_literal{value = []},
+                    val_type = #sp_simple_type{type = binary}
+                }
+            ]
+        },
+        spectra_type_info:get_type(TypeInfo, nil_key_map, 0)
+    ).
+
+neg_int_key_encode_decode_roundtrip_test() ->
+    Data = #{-1 => <<"neg">>, -42 => 7},
+    ?assertEqual(
+        {ok, #{<<"-1">> => <<"neg">>, <<"-42">> => 7}},
+        json_encode(neg_int_literal_key_map, Data)
+    ),
+    ?assertEqual(
+        {ok, Data},
+        json_decode(neg_int_literal_key_map, #{<<"-1">> => <<"neg">>, <<"-42">> => 7})
+    ),
+    ExprData = #{-3 => <<"expr">>, 4 => ok},
+    {ok, ExprJson} = json_encode(expr_int_key_map, ExprData),
+    ?assertEqual({ok, ExprData}, json_decode(expr_int_key_map, ExprJson)).
+
+neg_int_key_errors_test() ->
+    ?assertMatch(
+        {error, [#sp_error{location = [-1], type = missing_data}]},
+        json_encode(neg_int_literal_key_map, #{-42 => 1})
+    ),
+    ?assertMatch(
+        {error, [#sp_error{location = [-1], type = type_mismatch}]},
+        json_encode(neg_int_literal_key_map, #{-1 => not_a_binary})
+    ),
+    ?assertMatch(
+        {error, [#sp_error{location = [-1], type = missing_data}]},
+        json_decode(neg_int_literal_key_map, #{<<"-42">> => 1})
+    ),
+    ?assertMatch(
+        {error, [#sp_error{location = [-1], type = type_mismatch}]},
+        json_decode(neg_int_literal_key_map, #{<<"-1">> => 123})
+    ).
+
+schema_neg_and_expr_int_key_test() ->
+    NegSchema = spectra:schema(json_schema, ?MODULE, {type, neg_int_literal_key_map, 0}, [
+        pre_encoded
+    ]),
+    ?assertMatch(
+        #{
+            type := <<"object">>,
+            properties := #{
+                <<"-1">> := #{type := <<"string">>},
+                <<"-42">> := #{type := <<"integer">>}
+            },
+            required := [<<"-1">>]
+        },
+        NegSchema
+    ),
+    validate_with_python(NegSchema),
+    ExprSchema = spectra:schema(json_schema, ?MODULE, {type, expr_int_key_map, 0}, [pre_encoded]),
+    ?assertMatch(
+        #{
+            type := <<"object">>,
+            properties := #{
+                <<"-3">> := #{type := <<"string">>},
+                <<"4">> := #{type := <<"string">>}
+            },
+            required := [<<"-3">>]
+        },
+        ExprSchema
+    ),
+    validate_with_python(ExprSchema).
