@@ -233,11 +233,13 @@ do_to_schema(TypeInfo, #sp_union{types = Types}, Config) ->
             Types
         )
     of
-        {[_MissingLiteral], [SingleType]} ->
-            missing_value_schema(to_schema_for_sp_type(TypeInfo, SingleType, Config), Config);
         {[], NonMissingTypes} ->
             union_schema(TypeInfo, NonMissingTypes, Config);
-        {[_MissingLiteral], OtherTypes} when length(OtherTypes) > 1 ->
+        {[_ | _], []} ->
+            #{type => <<"null">>};
+        {[_ | _], [SingleType]} ->
+            missing_value_schema(to_schema_for_sp_type(TypeInfo, SingleType, Config), Config);
+        {[_ | _], OtherTypes} ->
             missing_value_schema(union_schema(TypeInfo, OtherTypes, Config), Config)
     end;
 %% Map types
@@ -579,12 +581,13 @@ try_generate_enum_schema(Types, TypeInfo, Config) ->
                 {error, not_all_literals} ->
                     not_all_literals;
                 {ok, EnumValues} ->
+                    UniqueEnumValues = lists:uniq(EnumValues),
                     JsonType = infer_json_type(ExpandedTypes),
                     case JsonType of
                         undefined ->
-                            #{enum => EnumValues};
+                            #{enum => UniqueEnumValues};
                         Type ->
-                            #{type => Type, enum => EnumValues}
+                            #{type => Type, enum => UniqueEnumValues}
                     end
             end
     end.
@@ -664,7 +667,7 @@ infer_json_type(Types) ->
     end.
 
 literal_to_json_type(#sp_literal{value = Value}) when Value =:= undefined orelse Value =:= nil ->
-    null;
+    <<"null">>;
 literal_to_json_type(#sp_literal{value = Value}) when Value =:= true orelse Value =:= false ->
     <<"boolean">>;
 literal_to_json_type(#sp_literal{value = Value}) when is_integer(Value) ->

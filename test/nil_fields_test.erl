@@ -29,6 +29,20 @@
 -type maybe_remote_name() :: unicode:unicode_binary() | nil.
 -record(tally, {count :: maybe_count(), status :: maybe_status(), counts :: [maybe_count()]}).
 -type tally() :: #tally{}.
+-type maybe_int_both() :: integer() | undefined | nil.
+-type maybe_status_both() :: active | inactive | undefined | nil.
+-type missing_only() :: undefined | nil.
+-type alias_undefined() :: undefined.
+-type alias_nil() :: nil.
+-type aliased_missing_only() :: alias_undefined() | alias_nil().
+-record(both_missing_rec, {
+    num :: maybe_int_both(),
+    status :: maybe_status_both(),
+    only_null :: missing_only(),
+    aliased_null :: aliased_missing_only(),
+    nums :: [maybe_int_both()]
+}).
+-type both_missing_rec() :: #both_missing_rec{}.
 -type team() :: #{
     lead := contact(),
     members := [profile()],
@@ -103,12 +117,16 @@ default_test_() ->
             fun nullable_top_level_value_validates_against_schema/0,
             fun nullable_alias_field_has_single_null/0,
             fun parameter_and_header_schemas_exclude_null/0,
-            fun body_allows_null_where_parameter_of_same_type_does_not/0
+            fun body_allows_null_where_parameter_of_same_type_does_not/0,
+            fun both_missing_and_missing_only_default/0,
+            fun both_missing_parameters_and_headers/0
         ]),
         with_nil_fields(omit_or_null, [
             fun default_schema_allows_null_for_optional_fields/0,
             fun default_encoding_omits_missing_values/0,
-            fun default_per_call_null_writes_null/0
+            fun default_per_call_null_writes_null/0,
+            fun both_missing_and_missing_only_default/0,
+            fun both_missing_parameters_and_headers/0
         ])
     ].
 
@@ -333,7 +351,9 @@ omit_test_() ->
         fun omit_encoding_omits_missing_values/0,
         fun omit_per_call_null_raises_badarg/0,
         fun omit_top_level_schema_is_unchanged/0,
-        fun parameter_and_header_schemas_exclude_null/0
+        fun parameter_and_header_schemas_exclude_null/0,
+        fun both_missing_and_missing_only_omit/0,
+        fun both_missing_parameters_and_headers/0
     ]).
 
 omit_top_level_schema_is_unchanged() ->
@@ -623,7 +643,9 @@ null_test_() ->
         fun nullable_top_level_value_validates_against_schema/0,
         fun nullable_alias_field_has_single_null/0,
         fun parameter_and_header_schemas_exclude_null/0,
-        fun body_allows_null_where_parameter_of_same_type_does_not/0
+        fun body_allows_null_where_parameter_of_same_type_does_not/0,
+        fun both_missing_and_missing_only_null/0,
+        fun both_missing_parameters_and_headers/0
     ]).
 
 null_record_field_is_encoded_as_null() ->
@@ -1106,3 +1128,280 @@ assert_openapi_badarg(Fun, ExpectedMessage) ->
             ),
             ?assertNotEqual(nomatch, string:find(Formatted, ExpectedMessage))
     end.
+
+both_missing_and_missing_only_default() ->
+    ?assertEqual(
+        #{
+            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
+            type => [<<"integer">>, <<"null">>]
+        },
+        schema(maybe_int_both)
+    ),
+    ?assertEqual(
+        #{
+            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
+            anyOf => [
+                #{type => <<"string">>, enum => [<<"active">>, <<"inactive">>]},
+                #{type => <<"null">>}
+            ]
+        },
+        schema(maybe_status_both)
+    ),
+    ?assertEqual(
+        #{
+            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
+            type => <<"null">>
+        },
+        schema(missing_only)
+    ),
+    ?assertEqual(
+        #{
+            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
+            type => <<"null">>,
+            enum => [null]
+        },
+        schema(aliased_missing_only)
+    ),
+    RecSchema = schema(both_missing_rec),
+    ?assertEqual(
+        #{
+            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
+            type => <<"object">>,
+            properties => #{
+                <<"num">> => #{type => [<<"integer">>, <<"null">>]},
+                <<"status">> => #{
+                    anyOf => [
+                        #{type => <<"string">>, enum => [<<"active">>, <<"inactive">>]},
+                        #{type => <<"null">>}
+                    ]
+                },
+                <<"only_null">> => #{type => <<"null">>},
+                <<"aliased_null">> => #{type => <<"null">>, enum => [null]},
+                <<"nums">> => #{
+                    type => <<"array">>,
+                    items => #{type => [<<"integer">>, <<"null">>]}
+                }
+            },
+            required => [<<"nums">>]
+        },
+        RecSchema
+    ),
+    ?assertEqual(1, count_nulls(RecSchema, <<"num">>)),
+    ?assertEqual(1, count_nulls(RecSchema, <<"status">>)),
+    lists:foreach(
+        fun(Type) -> json_schema_validator_helper:validate_or_skip(schema(Type)) end,
+        [maybe_int_both, maybe_status_both, missing_only, aliased_missing_only, both_missing_rec]
+    ),
+    RecUndef = #both_missing_rec{
+        num = undefined,
+        status = undefined,
+        only_null = undefined,
+        aliased_null = undefined,
+        nums = [1, undefined, nil]
+    },
+    RecNil = #both_missing_rec{
+        num = nil,
+        status = nil,
+        only_null = nil,
+        aliased_null = nil,
+        nums = [1, undefined, nil]
+    },
+    lists:foreach(
+        fun(Rec) ->
+            ?assertMatch({ok, _}, jesse_validate(RecSchema, encode(both_missing_rec, Rec))),
+            ?assertMatch(
+                {ok, _},
+                jesse_validate(RecSchema, encode(both_missing_rec, Rec, [{nil_fields, null}]))
+            )
+        end,
+        [RecUndef, RecNil]
+    ),
+    ?assertMatch({ok, _}, jesse_validate(schema(missing_only), encode(missing_only, undefined))),
+    ?assertMatch({ok, _}, jesse_validate(schema(missing_only), encode(missing_only, nil))).
+
+both_missing_and_missing_only_omit() ->
+    ?assertEqual(
+        #{
+            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
+            type => <<"integer">>
+        },
+        schema(maybe_int_both)
+    ),
+    ?assertEqual(
+        #{
+            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
+            type => <<"string">>,
+            enum => [<<"active">>, <<"inactive">>]
+        },
+        schema(maybe_status_both)
+    ),
+    ?assertEqual(
+        #{
+            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
+            type => <<"null">>
+        },
+        schema(missing_only)
+    ),
+    ?assertEqual(
+        #{
+            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
+            type => <<"null">>,
+            enum => [null]
+        },
+        schema(aliased_missing_only)
+    ),
+    RecSchema = schema(both_missing_rec),
+    ?assertEqual(
+        #{
+            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
+            type => <<"object">>,
+            properties => #{
+                <<"num">> => #{type => <<"integer">>},
+                <<"status">> => #{
+                    type => <<"string">>,
+                    enum => [<<"active">>, <<"inactive">>]
+                },
+                <<"only_null">> => #{type => <<"null">>},
+                <<"aliased_null">> => #{type => <<"null">>, enum => [null]},
+                <<"nums">> => #{
+                    type => <<"array">>,
+                    items => #{type => [<<"integer">>, <<"null">>]}
+                }
+            },
+            required => [<<"nums">>]
+        },
+        RecSchema
+    ),
+    lists:foreach(
+        fun(Type) -> json_schema_validator_helper:validate_or_skip(schema(Type)) end,
+        [maybe_int_both, maybe_status_both, missing_only, aliased_missing_only, both_missing_rec]
+    ).
+
+both_missing_and_missing_only_null() ->
+    ?assertEqual(
+        #{
+            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
+            type => [<<"integer">>, <<"null">>]
+        },
+        schema(maybe_int_both)
+    ),
+    ?assertEqual(
+        #{
+            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
+            anyOf => [
+                #{type => <<"string">>, enum => [<<"active">>, <<"inactive">>]},
+                #{type => <<"null">>}
+            ]
+        },
+        schema(maybe_status_both)
+    ),
+    ?assertEqual(
+        #{
+            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
+            type => <<"null">>
+        },
+        schema(missing_only)
+    ),
+    ?assertEqual(
+        #{
+            '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
+            type => <<"null">>,
+            enum => [null]
+        },
+        schema(aliased_missing_only)
+    ),
+    RecSchema = schema(both_missing_rec),
+    ?assertMatch(
+        #{
+            type := <<"object">>,
+            properties := #{
+                <<"num">> := #{type := [<<"integer">>, <<"null">>]},
+                <<"status">> := #{
+                    anyOf := [
+                        #{type := <<"string">>, enum := [<<"active">>, <<"inactive">>]},
+                        #{type := <<"null">>}
+                    ]
+                },
+                <<"only_null">> := #{type := <<"null">>},
+                <<"aliased_null">> := #{type := <<"null">>, enum := [null]},
+                <<"nums">> := #{
+                    type := <<"array">>,
+                    items := #{type := [<<"integer">>, <<"null">>]}
+                }
+            }
+        },
+        RecSchema
+    ),
+    ?assertEqual(
+        [<<"aliased_null">>, <<"num">>, <<"nums">>, <<"only_null">>, <<"status">>],
+        lists:sort(maps:get(required, RecSchema))
+    ),
+    ?assertEqual(1, count_nulls(RecSchema, <<"num">>)),
+    ?assertEqual(1, count_nulls(RecSchema, <<"status">>)),
+    lists:foreach(
+        fun(Type) -> json_schema_validator_helper:validate_or_skip(schema(Type)) end,
+        [maybe_int_both, maybe_status_both, missing_only, aliased_missing_only, both_missing_rec]
+    ),
+    RecUndef = #both_missing_rec{
+        num = undefined,
+        status = undefined,
+        only_null = undefined,
+        aliased_null = undefined,
+        nums = [1, undefined, nil]
+    },
+    RecNil = #both_missing_rec{
+        num = nil,
+        status = nil,
+        only_null = nil,
+        aliased_null = nil,
+        nums = [1, undefined, nil]
+    },
+    ?assertMatch({ok, _}, jesse_validate(RecSchema, encode(both_missing_rec, RecUndef))),
+    ?assertMatch({ok, _}, jesse_validate(RecSchema, encode(both_missing_rec, RecNil))).
+
+both_missing_parameters_and_headers() ->
+    Parameters = [
+        #{name => <<"num">>, in => query, schema => {type, maybe_int_both, 0}},
+        #{name => <<"status">>, in => query, schema => {type, maybe_status_both, 0}},
+        #{name => <<"empty">>, in => header, schema => {type, missing_only, 0}}
+    ],
+    Response = spectra_openapi:response_with_header(
+        spectra_openapi:response(204, <<"Ok">>),
+        <<"X-Num">>,
+        ?MODULE,
+        #{schema => {type, maybe_int_both, 0}}
+    ),
+    Endpoint = lists:foldl(
+        fun(Param, Acc) -> spectra_openapi:with_parameter(Acc, ?MODULE, Param) end,
+        spectra_openapi:endpoint(get, <<"/both">>),
+        Parameters
+    ),
+    {ok, Spec} = spectra_openapi:endpoints_to_openapi(
+        #{title => <<"BothMissing">>, version => <<"1.0.0">>},
+        [spectra_openapi:add_response(Endpoint, Response)],
+        [pre_encoded]
+    ),
+    #{
+        <<"paths">> := #{
+            <<"/both">> := #{
+                <<"get">> := #{
+                    <<"parameters">> := OutParams,
+                    <<"responses">> := #{<<"204">> := #{<<"headers">> := Headers}}
+                }
+            }
+        }
+    } = Spec,
+    ParamSchemas = #{Name => S || #{<<"name">> := Name, <<"schema">> := S} <- OutParams},
+    ?assertEqual(
+        #{
+            <<"num">> => #{type => <<"integer">>},
+            <<"status">> => #{type => <<"string">>, enum => [<<"active">>, <<"inactive">>]},
+            <<"empty">> => #{type => <<"null">>}
+        },
+        ParamSchemas
+    ),
+    ?assertEqual(
+        #{<<"X-Num">> => #{<<"schema">> => #{type => <<"integer">>}}},
+        Headers
+    ),
+    validate_openapi(Spec).
