@@ -970,44 +970,40 @@ init_schema_state(ValueRefs, NullOnlyRefs, MixedRefs, ParameterOnlyRefs, Config)
         PlainEntries
     ),
     {ComponentNames1, UsedNames1} = lists:foldl(
-        fun({Module, TypeRef}, {Names, Used}) ->
+        fun({Module, TypeRef} = Ref, Acc) ->
             SchemaName = nullable_component_name(
                 spectra_json_schema:schema_def_name(Module, TypeRef)
             ),
-            case maps:is_key(SchemaName, Used) of
-                true ->
-                    {Names, Used};
-                false ->
-                    DefKey =
-                        {
-                            {Module, TypeRef, [], #{}},
-                            spectra_json_schema:config_key(null_config(Config))
-                        },
-                    {Names#{DefKey => SchemaName}, Used#{SchemaName => true}}
-            end
+            register_component_name(SchemaName, Ref, null_config(Config), Acc)
         end,
         {ComponentNames0, UsedNames0},
         MixedRefs
     ),
     {ComponentNames2, UsedNames2} = lists:foldl(
-        fun({Module, TypeRef}, {Names, Used}) ->
+        fun({Module, TypeRef} = Ref, Acc) ->
             SchemaName = spectra_json_schema:schema_def_name(Module, TypeRef),
-            case maps:is_key(SchemaName, Used) of
-                true ->
-                    {Names, Used};
-                false ->
-                    DefKey =
-                        {
-                            {Module, TypeRef, [], #{}},
-                            spectra_json_schema:config_key(parameter_config(Config))
-                        },
-                    {Names#{DefKey => SchemaName}, Used#{SchemaName => true}}
-            end
+            register_component_name(SchemaName, Ref, parameter_config(Config), Acc)
         end,
         {ComponentNames1, UsedNames1},
         ParameterOnlyRefs
     ),
     spectra_json_schema:new_state(<<"#/components/schemas/">>, ComponentNames2, UsedNames2).
+
+-spec register_component_name(
+    binary(),
+    {module(), spectra:sp_type_reference()},
+    spectra:sp_config(),
+    {#{spectra_json_schema:def_key() => binary()}, #{binary() => true}}
+) ->
+    {#{spectra_json_schema:def_key() => binary()}, #{binary() => true}}.
+register_component_name(SchemaName, {Module, TypeRef}, RefConfig, {Names, Used}) ->
+    case maps:is_key(SchemaName, Used) of
+        true ->
+            {Names, Used};
+        false ->
+            DefKey = {{Module, TypeRef, [], #{}}, spectra_json_schema:config_key(RefConfig)},
+            {Names#{DefKey => SchemaName}, Used#{SchemaName => true}}
+    end.
 
 -spec generate_path_items(
     endpoint | webhook,
@@ -1663,38 +1659,12 @@ dedup_param_aux_defs(Paths, Webhooks, AllSchemas, TopLevelSchemas, LiftedDocs, R
                 LiftedDocs
             ),
             {
-                rewrite_component_refs(Paths, RewriteMap),
-                rewrite_component_refs(Webhooks, RewriteMap),
-                rewrite_component_refs(KeepSchemas, RewriteMap),
+                spectra_json_schema:rewrite_schema_refs(Paths, RewriteMap),
+                spectra_json_schema:rewrite_schema_refs(Webhooks, RewriteMap),
+                spectra_json_schema:rewrite_schema_refs(KeepSchemas, RewriteMap),
                 NewLiftedDocs
             }
     end.
-
--spec rewrite_component_refs(dynamic(), #{binary() => binary()}) -> dynamic().
-rewrite_component_refs(Map, RewriteMap) when is_map(Map) ->
-    maps:map(
-        fun
-            (Key, Ref) when (Key =:= '$ref' orelse Key =:= <<"$ref">>), is_binary(Ref) ->
-                case RewriteMap of
-                    #{Ref := NewRef} -> NewRef;
-                    #{} -> Ref
-                end;
-            (Key, Value) when
-                Key =:= enum;
-                Key =:= <<"enum">>;
-                Key =:= examples;
-                Key =:= <<"examples">>
-            ->
-                Value;
-            (_Key, Value) ->
-                rewrite_component_refs(Value, RewriteMap)
-        end,
-        Map
-    );
-rewrite_component_refs(List, RewriteMap) when is_list(List) ->
-    [rewrite_component_refs(Elem, RewriteMap) || Elem <- List];
-rewrite_component_refs(Other, _RewriteMap) ->
-    Other.
 
 -spec strip_lifted_param_docs(
     #{binary() => openapi_schema()},

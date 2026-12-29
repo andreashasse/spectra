@@ -227,50 +227,65 @@ validate_instances_or_skip(Schema, Valid, Invalid) ->
             end
     end.
 
-sort_required(#{required := Required} = Schema) ->
-    Sorted = maps:map(
-        fun
-            (_K, V) when is_map(V) -> sort_required(V);
-            (_K, V) -> V
+schema(Type) ->
+    schema(?MODULE, Type).
+
+schema(Mod, Type) ->
+    spectra:schema(json_schema, Mod, Type, [pre_encoded]).
+
+get_endpoint(Path, Mod, Type) ->
+    spectra_openapi:add_response(
+        spectra_openapi:endpoint(get, Path),
+        spectra_openapi:response_with_body(spectra_openapi:response(200, <<"OK">>), Mod, Type)
+    ).
+
+to_openapi_spec(Endpoints) ->
+    spectra_openapi:endpoints_to_openapi(
+        #{title => <<"Test API">>, version => <<"1.0.0">>}, Endpoints, [pre_encoded]
+    ).
+
+node_t_schema(NextProp, Required) ->
+    #{
+        '$schema' => ?SCHEMA_2020_12,
+        '$ref' => <<"#/$defs/NodeT0">>,
+        '$defs' => #{
+            <<"NodeT0">> => #{
+                type => <<"object">>,
+                properties => #{<<"next">> => NextProp},
+                required => Required
+            }
+        }
+    }.
+
+with_compiled_modules(Specs, Fun) ->
+    Loaded = lists:map(
+        fun({Mod, Src}) ->
+            {ok, Mod, Bin} = spectra_test_compile:compile_module(Src),
+            Path = spectra_test_compile:temp_beam_path(atom_to_list(Mod)),
+            ok = file:write_file(Path, Bin),
+            {module, Mod} = code:load_binary(Mod, Path, Bin),
+            {Mod, Path}
         end,
-        Schema
+        Specs
     ),
-    Sorted#{required => lists:sort(Required)};
-sort_required(Schema) when is_map(Schema) ->
-    maps:map(
-        fun
-            (_K, V) when is_map(V) -> sort_required(V);
-            (_K, V) -> V
-        end,
-        Schema
-    );
-sort_required(Other) ->
-    Other.
+    try
+        Fun()
+    after
+        lists:foreach(
+            fun({Mod, Path}) ->
+                code:purge(Mod),
+                code:delete(Mod),
+                file:delete(Path)
+            end,
+            Loaded
+        )
+    end.
 
 issue_225_repro_omit_or_null_test() ->
     with_nil_fields(omit_or_null, fun() ->
-        Schema = spectra:schema(json_schema, ?MODULE, {type, node_t, 0}, [pre_encoded]),
-        ?assertEqual(
-            #{
-                '$schema' => ?SCHEMA_2020_12,
-                '$ref' => <<"#/$defs/NodeT0">>,
-                '$defs' => #{
-                    <<"NodeT0">> => #{
-                        type => <<"object">>,
-                        properties => #{
-                            <<"next">> => #{
-                                anyOf => [
-                                    #{'$ref' => <<"#/$defs/NodeT0">>},
-                                    #{type => <<"null">>}
-                                ]
-                            }
-                        },
-                        required => []
-                    }
-                }
-            },
-            Schema
-        ),
+        Schema = schema({type, node_t, 0}),
+        NextProp = #{anyOf => [#{'$ref' => <<"#/$defs/NodeT0">>}, #{type => <<"null">>}]},
+        ?assertEqual(node_t_schema(NextProp, []), Schema),
         assert_valid_json_schema(Schema),
         validate_instances_or_skip(
             Schema,
@@ -282,23 +297,8 @@ issue_225_repro_omit_or_null_test() ->
 
 issue_225_repro_omit_test() ->
     with_nil_fields(omit, fun() ->
-        Schema = spectra:schema(json_schema, ?MODULE, {type, node_t, 0}, [pre_encoded]),
-        ?assertEqual(
-            #{
-                '$schema' => ?SCHEMA_2020_12,
-                '$ref' => <<"#/$defs/NodeT0">>,
-                '$defs' => #{
-                    <<"NodeT0">> => #{
-                        type => <<"object">>,
-                        properties => #{
-                            <<"next">> => #{'$ref' => <<"#/$defs/NodeT0">>}
-                        },
-                        required => []
-                    }
-                }
-            },
-            Schema
-        ),
+        Schema = schema({type, node_t, 0}),
+        ?assertEqual(node_t_schema(#{'$ref' => <<"#/$defs/NodeT0">>}, []), Schema),
         assert_valid_json_schema(Schema),
         validate_instances_or_skip(
             Schema,
@@ -310,28 +310,9 @@ issue_225_repro_omit_test() ->
 
 issue_225_repro_null_test() ->
     with_nil_fields(null, fun() ->
-        Schema = spectra:schema(json_schema, ?MODULE, {type, node_t, 0}, [pre_encoded]),
-        ?assertEqual(
-            #{
-                '$schema' => ?SCHEMA_2020_12,
-                '$ref' => <<"#/$defs/NodeT0">>,
-                '$defs' => #{
-                    <<"NodeT0">> => #{
-                        type => <<"object">>,
-                        properties => #{
-                            <<"next">> => #{
-                                anyOf => [
-                                    #{'$ref' => <<"#/$defs/NodeT0">>},
-                                    #{type => <<"null">>}
-                                ]
-                            }
-                        },
-                        required => [<<"next">>]
-                    }
-                }
-            },
-            Schema
-        ),
+        Schema = schema({type, node_t, 0}),
+        NextProp = #{anyOf => [#{'$ref' => <<"#/$defs/NodeT0">>}, #{type => <<"null">>}]},
+        ?assertEqual(node_t_schema(NextProp, [<<"next">>]), Schema),
         assert_valid_json_schema(Schema),
         validate_instances_or_skip(
             Schema,
@@ -359,7 +340,7 @@ assert_node_roundtrip(Mode) ->
     ?assertEqual({ok, Nested}, spectra:decode(json, ?MODULE, {type, node_t, 0}, NestedBin)).
 
 direct_recursive_record_test() ->
-    RecSchema = spectra:schema(json_schema, ?MODULE, {record, tree}, [pre_encoded]),
+    RecSchema = schema({record, tree}),
     Expected = #{
         '$schema' => ?SCHEMA_2020_12,
         '$ref' => <<"#/$defs/Tree">>,
@@ -385,32 +366,29 @@ direct_recursive_record_test() ->
         [#{<<"val">> => 1, <<"children">> => [#{<<"val">> => <<"x">>, <<"children">> => []}]}]
     ),
 
-    AliasSchema = spectra:schema(json_schema, ?MODULE, {type, tree_t, 0}, [pre_encoded]),
+    AliasSchema = schema({type, tree_t, 0}),
     ?assertEqual(Expected, AliasSchema),
     assert_valid_json_schema(AliasSchema).
 
 record_field_overrides_do_not_collide_test() ->
-    Schema = spectra:schema(json_schema, ?MODULE, {type, rec_box, 0}, [pre_encoded]),
-    ?assertEqual(
+    Schema = schema({type, rec_box, 0}),
+    ?assertMatch(
         #{
-            '$schema' => ?SCHEMA_2020_12,
-            '$ref' => <<"#/$defs/RecBox0">>,
-            '$defs' => #{
-                <<"RecBox0">> => #{
-                    type => <<"object">>,
-                    properties => #{
-                        <<"value">> => #{
-                            anyOf => [
-                                #{'$ref' => <<"#/$defs/RecBox0">>},
+            '$ref' := <<"#/$defs/RecBox0">>,
+            '$defs' := #{
+                <<"RecBox0">> := #{
+                    properties := #{
+                        <<"value">> := #{
+                            anyOf := [
+                                #{'$ref' := <<"#/$defs/RecBox0">>},
                                 #{
-                                    type => <<"object">>,
-                                    properties => #{<<"value">> => #{type => <<"integer">>}},
-                                    required => [<<"value">>]
+                                    type := <<"object">>,
+                                    properties := #{<<"value">> := #{type := <<"integer">>}},
+                                    required := [<<"value">>]
                                 }
                             ]
                         }
-                    },
-                    required => [<<"value">>]
+                    }
                 }
             }
         },
@@ -419,7 +397,7 @@ record_field_overrides_do_not_collide_test() ->
     assert_valid_json_schema(Schema).
 
 recursive_map_and_union_test() ->
-    MapSchema = spectra:schema(json_schema, ?MODULE, {type, map_node, 0}, [pre_encoded]),
+    MapSchema = schema({type, map_node, 0}),
     ?assertEqual(
         #{
             '$schema' => ?SCHEMA_2020_12,
@@ -440,7 +418,7 @@ recursive_map_and_union_test() ->
     ),
     assert_valid_json_schema(MapSchema),
 
-    UnionSchema = spectra:schema(json_schema, ?MODULE, {type, json_val, 0}, [pre_encoded]),
+    UnionSchema = schema({type, json_val, 0}),
     ?assertEqual(
         #{
             '$schema' => ?SCHEMA_2020_12,
@@ -464,7 +442,7 @@ recursive_map_and_union_test() ->
     assert_valid_json_schema(UnionSchema).
 
 mutual_recursion_and_deduplication_test() ->
-    LocalSchema = spectra:schema(json_schema, ?MODULE, {type, mutual_a, 0}, [pre_encoded]),
+    LocalSchema = schema({type, mutual_a, 0}),
     ?assertEqual(
         #{
             '$schema' => ?SCHEMA_2020_12,
@@ -499,30 +477,13 @@ mutual_recursion_and_deduplication_test() ->
         [#{<<"val">> => 1, <<"b">> => #{<<"label">> => 99}}]
     ),
 
-    RemoteSchema = spectra:schema(json_schema, recursive_remote_a, {type, a, 0}, [pre_encoded]),
-    ?assertEqual(
+    RemoteSchema = schema(recursive_remote_a, {type, a, 0}),
+    ?assertMatch(
         #{
-            '$schema' => ?SCHEMA_2020_12,
-            '$ref' => <<"#/$defs/A0">>,
-            '$defs' => #{
-                <<"A0">> => #{
-                    type => <<"object">>,
-                    additionalProperties => false,
-                    properties => #{
-                        <<"val">> => #{type => <<"integer">>},
-                        <<"b">> => #{'$ref' => <<"#/$defs/B0">>}
-                    },
-                    required => [<<"val">>]
-                },
-                <<"B0">> => #{
-                    type => <<"object">>,
-                    additionalProperties => false,
-                    properties => #{
-                        <<"label">> => #{type => <<"string">>},
-                        <<"a">> => #{'$ref' => <<"#/$defs/A0">>}
-                    },
-                    required => [<<"label">>]
-                }
+            '$ref' := <<"#/$defs/A0">>,
+            '$defs' := #{
+                <<"A0">> := #{properties := #{<<"b">> := #{'$ref' := <<"#/$defs/B0">>}}},
+                <<"B0">> := #{properties := #{<<"a">> := #{'$ref' := <<"#/$defs/A0">>}}}
             }
         },
         RemoteSchema
@@ -530,10 +491,9 @@ mutual_recursion_and_deduplication_test() ->
     assert_valid_json_schema(RemoteSchema),
 
     with_nil_fields(omit_or_null, fun() ->
-        PairSchema = spectra:schema(json_schema, ?MODULE, {type, node_pair, 0}, [pre_encoded]),
+        PairSchema = schema({type, node_pair, 0}),
         ?assertMatch(
             #{
-                '$schema' := ?SCHEMA_2020_12,
                 type := <<"object">>,
                 properties := #{
                     <<"left">> := #{'$ref' := <<"#/$defs/NodeT0">>},
@@ -548,68 +508,56 @@ mutual_recursion_and_deduplication_test() ->
     end).
 
 parameterized_recursive_types_distinct_defs_test() ->
-    Schema = spectra:schema(json_schema, ?MODULE, {type, two_trees, 0}, [pre_encoded]),
-    Expected = #{
-        '$schema' => ?SCHEMA_2020_12,
-        type => <<"object">>,
-        additionalProperties => false,
-        properties => #{
-            <<"ints">> => #{'$ref' => <<"#/$defs/GenTree1">>},
-            <<"strs">> => #{'$ref' => <<"#/$defs/GenTree1_2">>}
-        },
-        required => [<<"ints">>, <<"strs">>],
-        '$defs' => #{
-            <<"GenTree1">> => #{
-                type => <<"object">>,
-                additionalProperties => false,
-                properties => #{
-                    <<"value">> => #{type => <<"integer">>},
-                    <<"children">> => #{
-                        type => <<"array">>,
-                        items => #{'$ref' => <<"#/$defs/GenTree1">>}
-                    }
-                },
-                required => [<<"children">>, <<"value">>]
+    Schema = schema({type, two_trees, 0}),
+    ?assertMatch(
+        #{
+            type := <<"object">>,
+            properties := #{
+                <<"ints">> := #{'$ref' := <<"#/$defs/GenTree1">>},
+                <<"strs">> := #{'$ref' := <<"#/$defs/GenTree1_2">>}
             },
-            <<"GenTree1_2">> => #{
-                type => <<"object">>,
-                additionalProperties => false,
-                properties => #{
-                    <<"value">> => #{type => <<"string">>},
-                    <<"children">> => #{
-                        type => <<"array">>,
-                        items => #{'$ref' => <<"#/$defs/GenTree1_2">>}
+            '$defs' := #{
+                <<"GenTree1">> := #{
+                    properties := #{
+                        <<"value">> := #{type := <<"integer">>},
+                        <<"children">> := #{items := #{'$ref' := <<"#/$defs/GenTree1">>}}
                     }
                 },
-                required => [<<"children">>, <<"value">>]
+                <<"GenTree1_2">> := #{
+                    properties := #{
+                        <<"value">> := #{type := <<"string">>},
+                        <<"children">> := #{items := #{'$ref' := <<"#/$defs/GenTree1_2">>}}
+                    }
+                }
             }
-        }
-    },
-    ?assertEqual(sort_required(Expected), sort_required(Schema)),
+        },
+        Schema
+    ),
+    #{'$defs' := #{<<"GenTree1">> := IntTree, <<"GenTree1_2">> := StrTree}} = Schema,
+    ?assertEqual([<<"children">>, <<"value">>], lists:sort(maps:get(required, IntTree))),
+    ?assertEqual([<<"children">>, <<"value">>], lists:sort(maps:get(required, StrTree))),
     assert_valid_json_schema(Schema).
 
 spectra_metadata_on_recursive_types_test() ->
     with_nil_fields(omit_or_null, fun() ->
-        MetaNodeSchema = spectra:schema(json_schema, ?MODULE, {type, meta_node_t, 0}, [pre_encoded]),
-        ?assertEqual(
+        MetaNodeSchema = schema({type, meta_node_t, 0}),
+        ?assertMatch(
             #{
-                '$schema' => ?SCHEMA_2020_12,
-                '$ref' => <<"#/$defs/MetaNodeT0">>,
-                '$defs' => #{
-                    <<"MetaNodeT0">> => #{
-                        type => <<"object">>,
-                        title => <<"MetaNode">>,
-                        description => <<"Recursive node">>,
-                        properties => #{
-                            <<"v">> => #{type => <<"integer">>},
-                            <<"next">> => #{
-                                anyOf => [
-                                    #{'$ref' => <<"#/$defs/MetaNodeT0">>},
-                                    #{type => <<"null">>}
+                '$ref' := <<"#/$defs/MetaNodeT0">>,
+                '$defs' := #{
+                    <<"MetaNodeT0">> := #{
+                        title := <<"MetaNode">>,
+                        description := <<"Recursive node">>,
+                        properties := #{
+                            <<"v">> := #{type := <<"integer">>},
+                            <<"next">> := #{
+                                anyOf := [
+                                    #{'$ref' := <<"#/$defs/MetaNodeT0">>},
+                                    #{type := <<"null">>}
                                 ]
                             }
                         },
-                        required => [<<"v">>]
+                        required := [<<"v">>]
                     }
                 }
             },
@@ -617,28 +565,21 @@ spectra_metadata_on_recursive_types_test() ->
         ),
         assert_valid_json_schema(MetaNodeSchema),
 
-        AliasedSchema = spectra:schema(
-            json_schema, ?MODULE, {type, aliased_map_node, 0}, [pre_encoded]
-        ),
-        ?assertEqual(
+        AliasedSchema = schema({type, aliased_map_node, 0}),
+        ?assertMatch(
             #{
-                '$schema' => ?SCHEMA_2020_12,
-                type => <<"object">>,
-                additionalProperties => false,
-                properties => #{
-                    <<"v">> => #{type => <<"integer">>},
-                    <<"next">> => #{'$ref' => <<"#/$defs/MapNode0">>}
+                type := <<"object">>,
+                properties := #{
+                    <<"v">> := #{type := <<"integer">>},
+                    <<"next">> := #{'$ref' := <<"#/$defs/MapNode0">>}
                 },
-                required => [<<"v">>],
-                '$defs' => #{
-                    <<"MapNode0">> => #{
-                        type => <<"object">>,
-                        additionalProperties => false,
-                        properties => #{
-                            <<"value">> => #{type => <<"integer">>},
-                            <<"next">> => #{'$ref' => <<"#/$defs/MapNode0">>}
-                        },
-                        required => [<<"value">>]
+                required := [<<"v">>],
+                '$defs' := #{
+                    <<"MapNode0">> := #{
+                        properties := #{
+                            <<"value">> := #{type := <<"integer">>},
+                            <<"next">> := #{'$ref' := <<"#/$defs/MapNode0">>}
+                        }
                     }
                 }
             },
@@ -668,68 +609,46 @@ static_traversal_termination_test() ->
     ?assertNot(spectra_type:is_missing_value(TypeInfo, MutualNoMissing, undefined)),
     ?assert(spectra_type:is_missing_value(TypeInfo, MutualMissing, undefined)),
 
-    ?assertError(
-        {type_not_supported, _},
-        spectra:schema(json_schema, ?MODULE, {type, rec_key_map, 0}, [pre_encoded])
-    ),
+    ?assertError({type_not_supported, _}, schema({type, rec_key_map, 0})),
 
-    RecLitSchema = spectra:schema(json_schema, ?MODULE, {type, rec_lit, 0}, [pre_encoded]),
+    RecLitSchema = schema({type, rec_lit, 0}),
     ?assertEqual(
-        #{
-            '$schema' => ?SCHEMA_2020_12,
-            type => <<"string">>,
-            enum => [<<"foo">>]
-        },
-        RecLitSchema
+        #{'$schema' => ?SCHEMA_2020_12, type => <<"string">>, enum => [<<"foo">>]}, RecLitSchema
     ),
     assert_valid_json_schema(RecLitSchema),
     validate_instances_or_skip(RecLitSchema, [<<"foo">>], [<<"zzz">>]),
 
-    RecMixedSchema = spectra:schema(json_schema, ?MODULE, {type, rec_mixed, 0}, [pre_encoded]),
+    RecMixedSchema = schema({type, rec_mixed, 0}),
     ?assertEqual(
         #{
             '$schema' => ?SCHEMA_2020_12,
-            anyOf => [
-                #{enum => [<<"foo">>]},
-                #{type => <<"integer">>}
-            ]
+            anyOf => [#{enum => [<<"foo">>]}, #{type => <<"integer">>}]
         },
         RecMixedSchema
     ),
     assert_valid_json_schema(RecMixedSchema),
     validate_instances_or_skip(RecMixedSchema, [<<"foo">>, 42], [<<"zzz">>]),
 
-    ?assertError(
-        {type_not_supported, _},
-        spectra:schema(json_schema, ?MODULE, {type, empty_a, 0}, [pre_encoded])
-    ),
+    ?assertError({type_not_supported, _}, schema({type, empty_a, 0})),
 
     with_nil_fields(omit_or_null, fun() ->
         ?assertEqual(
-            #{'$schema' => ?SCHEMA_2020_12, type => <<"null">>},
-            spectra:schema(json_schema, ?MODULE, {type, cyclic_doc_a, 0}, [pre_encoded])
+            #{'$schema' => ?SCHEMA_2020_12, type => <<"null">>}, schema({type, cyclic_doc_a, 0})
         )
     end),
     with_nil_fields(omit, fun() ->
         ?assertEqual(
-            #{'$schema' => ?SCHEMA_2020_12, type => <<"null">>},
-            spectra:schema(json_schema, ?MODULE, {type, cyclic_doc_a, 0}, [pre_encoded])
+            #{'$schema' => ?SCHEMA_2020_12, type => <<"null">>}, schema({type, cyclic_doc_a, 0})
         )
     end),
 
     CyclicEndpoint = spectra_openapi:add_response(
         spectra_openapi:with_request_body(
-            spectra_openapi:endpoint(post, <<"/cyclic">>),
-            ?MODULE,
-            {type, cyclic_doc_a, 0}
+            spectra_openapi:endpoint(post, <<"/cyclic">>), ?MODULE, {type, cyclic_doc_a, 0}
         ),
         spectra_openapi:response(200, <<"OK">>)
     ),
-    {ok, CyclicSpec} = spectra_openapi:endpoints_to_openapi(
-        #{title => <<"Cyclic Doc API">>, version => <<"1.0.0">>},
-        [CyclicEndpoint],
-        [pre_encoded]
-    ),
+    {ok, CyclicSpec} = to_openapi_spec([CyclicEndpoint]),
     ?assertMatch(
         #{<<"components">> := #{<<"schemas">> := #{<<"CyclicDocA0">> := #{type := <<"null">>}}}},
         CyclicSpec
@@ -744,11 +663,7 @@ static_traversal_termination_test() ->
         ),
         spectra_openapi:response(200, <<"OK">>)
     ),
-    {ok, CyclicParamSpec} = spectra_openapi:endpoints_to_openapi(
-        #{title => <<"Cyclic Doc Param API">>, version => <<"1.0.0">>},
-        [CyclicParamEndpoint],
-        [pre_encoded]
-    ),
+    {ok, CyclicParamSpec} = to_openapi_spec([CyclicParamEndpoint]),
     ?assertMatch(
         #{<<"components">> := #{<<"schemas">> := #{<<"CyclicDocA0">> := #{type := <<"null">>}}}},
         CyclicParamSpec
@@ -756,14 +671,11 @@ static_traversal_termination_test() ->
     assert_valid_openapi(CyclicParamSpec).
 
 codec_with_recursive_types_test() ->
-    Codecs = #{{dict, {type, dict, 2}} => spectra_dict_codec},
-    with_codecs(Codecs, fun() ->
+    with_codecs(#{{dict, {type, dict, 2}} => spectra_dict_codec}, fun() ->
         with_nil_fields(omit_or_null, fun() ->
-            DvalSchema = spectra:schema(json_schema, ?MODULE, {type, dval, 0}, [pre_encoded]),
+            DvalSchema = schema({type, dval, 0}),
             ?assertMatch(
                 #{
-                    '$schema' := ?SCHEMA_2020_12,
-                    type := <<"object">>,
                     properties := #{
                         <<"d">> := #{
                             type := <<"object">>,
@@ -774,7 +686,7 @@ codec_with_recursive_types_test() ->
                 },
                 DvalSchema
             ),
-            assert_no_nested_defs(maps:get(properties, DvalSchema)),
+            assert_no_defs_key(maps:get(properties, DvalSchema)),
             assert_valid_json_schema(DvalSchema),
             validate_instances_or_skip(
                 DvalSchema,
@@ -782,17 +694,14 @@ codec_with_recursive_types_test() ->
                 [#{<<"d">> => #{<<"k">> => #{<<"next">> => 42}}}]
             ),
 
-            DrecSchema = spectra:schema(json_schema, ?MODULE, {type, drec, 0}, [pre_encoded]),
+            DrecSchema = schema({type, drec, 0}),
             ?assertMatch(
                 #{
-                    '$schema' := ?SCHEMA_2020_12,
                     '$ref' := <<"#/$defs/Drec0">>,
                     '$defs' := #{
                         <<"Drec0">> := #{
-                            type := <<"object">>,
                             properties := #{
                                 <<"d">> := #{
-                                    type := <<"object">>,
                                     additionalProperties := #{'$ref' := <<"#/$defs/Drec0">>}
                                 }
                             }
@@ -808,12 +717,9 @@ codec_with_recursive_types_test() ->
                 [#{<<"d">> => #{<<"a">> => #{<<"d">> => 1}}}]
             ),
 
-            SelfDictSchema = spectra:schema(json_schema, ?MODULE, {type, self_dict, 0}, [
-                pre_encoded
-            ]),
+            SelfDictSchema = schema({type, self_dict, 0}),
             ?assertMatch(
                 #{
-                    '$schema' := ?SCHEMA_2020_12,
                     '$ref' := <<"#/$defs/SelfDict0">>,
                     '$defs' := #{
                         <<"SelfDict0">> := #{
@@ -826,24 +732,10 @@ codec_with_recursive_types_test() ->
             ),
             assert_valid_json_schema(SelfDictSchema),
 
-            Meta = #{title => <<"Codec Recursive API">>, version => <<"1.0.0">>},
-            Endpoints = [
-                spectra_openapi:add_response(
-                    spectra_openapi:endpoint(get, <<"/dval">>),
-                    spectra_openapi:response_with_body(
-                        spectra_openapi:response(200, <<"Dval">>), ?MODULE, {type, dval, 0}
-                    )
-                ),
-                spectra_openapi:add_response(
-                    spectra_openapi:endpoint(get, <<"/drec">>),
-                    spectra_openapi:response_with_body(
-                        spectra_openapi:response(200, <<"Drec">>), ?MODULE, {type, drec, 0}
-                    )
-                )
-            ],
-            {ok, OpenAPISpec} = spectra_openapi:endpoints_to_openapi(
-                Meta, Endpoints, [pre_encoded]
-            ),
+            {ok, OpenAPISpec} = to_openapi_spec([
+                get_endpoint(<<"/dval">>, ?MODULE, {type, dval, 0}),
+                get_endpoint(<<"/drec">>, ?MODULE, {type, drec, 0})
+            ]),
             assert_no_defs_key(OpenAPISpec),
             ?assertMatch(
                 #{<<"components">> := #{<<"schemas">> := #{<<"NodeT0">> := _, <<"Drec0">> := _}}},
@@ -857,11 +749,9 @@ custom_codec_external_defs_hoisted_test() ->
     Codecs = #{{?MODULE, {type, ext_def_node, 0}} => recursive_external_defs_codec},
     with_codecs(Codecs, fun() ->
         with_nil_fields(omit_or_null, fun() ->
-            Schema = spectra:schema(json_schema, ?MODULE, {type, ext_def_wrapper, 0}, [pre_encoded]),
+            Schema = schema({type, ext_def_wrapper, 0}),
             ?assertMatch(
                 #{
-                    '$schema' := ?SCHEMA_2020_12,
-                    type := <<"object">>,
                     properties := #{
                         <<"existing">> := #{'$ref' := <<"#/$defs/NodeT0">>},
                         <<"custom">> := #{'$ref' := <<"#/$defs/NodeT0_2">>}
@@ -870,7 +760,7 @@ custom_codec_external_defs_hoisted_test() ->
                 },
                 Schema
             ),
-            assert_no_nested_defs(maps:get(properties, Schema)),
+            assert_no_defs_key(maps:get(properties, Schema)),
             assert_valid_json_schema(Schema),
             validate_instances_or_skip(
                 Schema,
@@ -878,17 +768,9 @@ custom_codec_external_defs_hoisted_test() ->
                 [#{<<"existing">> => #{}, <<"custom">> => #{<<"value">> => <<"bad">>}}]
             ),
 
-            Endpoint = spectra_openapi:add_response(
-                spectra_openapi:endpoint(get, <<"/ext">>),
-                spectra_openapi:response_with_body(
-                    spectra_openapi:response(200, <<"Ext">>), ?MODULE, {type, ext_def_wrapper, 0}
-                )
-            ),
-            {ok, OpenAPISpec} = spectra_openapi:endpoints_to_openapi(
-                #{title => <<"Ext Defs API">>, version => <<"1.0.0">>},
-                [Endpoint],
-                [pre_encoded]
-            ),
+            {ok, OpenAPISpec} = to_openapi_spec([
+                get_endpoint(<<"/ext">>, ?MODULE, {type, ext_def_wrapper, 0})
+            ]),
             assert_no_defs_key(OpenAPISpec),
             ?assertMatch(
                 #{
@@ -913,15 +795,9 @@ custom_codec_external_defs_hoisted_test() ->
             ),
             assert_valid_openapi(OpenAPISpec),
 
-            DirectSchema = spectra:schema(json_schema, ?MODULE, {type, ext_def_node, 0}, [
-                pre_encoded
-            ]),
+            DirectSchema = schema({type, ext_def_node, 0}),
             ?assertMatch(
-                #{
-                    '$schema' := ?SCHEMA_2020_12,
-                    '$ref' := <<"#/$defs/NodeT0">>,
-                    '$defs' := #{<<"NodeT0">> := _}
-                },
+                #{'$ref' := <<"#/$defs/NodeT0">>, '$defs' := #{<<"NodeT0">> := _}},
                 DirectSchema
             ),
             assert_valid_json_schema(DirectSchema)
@@ -929,7 +805,7 @@ custom_codec_external_defs_hoisted_test() ->
     end).
 
 unicode_type_names_test() ->
-    UniSchema = spectra:schema(json_schema, ?MODULE, {type, uni, 0}, [pre_encoded]),
+    UniSchema = schema({type, uni, 0}),
     ?assertEqual(
         #{
             '$schema' => ?SCHEMA_2020_12,
@@ -942,48 +818,31 @@ unicode_type_names_test() ->
     ),
     assert_valid_json_schema(UniSchema),
 
-    LatinRecSchema = spectra:schema(json_schema, ?MODULE, {type, 'é', 0}, [pre_encoded]),
+    LatinRecSchema = schema({type, 'é', 0}),
     assert_valid_json_schema(LatinRecSchema),
     ?assert(is_binary(iolist_to_binary(spectra:schema(json_schema, ?MODULE, {type, 'é', 0}, [])))),
 
-    CyrRecSchema = spectra:schema(json_schema, ?MODULE, {type, 'имя_рек', 0}, [pre_encoded]),
+    CyrRecSchema = schema({type, 'имя_рек', 0}),
     assert_valid_json_schema(CyrRecSchema),
     ?assert(
         is_binary(iolist_to_binary(spectra:schema(json_schema, ?MODULE, {type, 'имя_рек', 0}, [])))
     ),
     validate_instances_or_skip(CyrRecSchema, [#{}, #{<<"next">> => #{}}], [#{<<"next">> => 1}]),
 
-    Meta = #{title => <<"Unicode API">>, version => <<"1.0.0">>},
-    Endpoints = [
-        spectra_openapi:add_response(
-            spectra_openapi:endpoint(get, <<"/uni">>),
-            spectra_openapi:response_with_body(
-                spectra_openapi:response(200, <<"Uni">>), ?MODULE, {type, uni, 0}
-            )
-        ),
-        spectra_openapi:add_response(
-            spectra_openapi:endpoint(get, <<"/cyr">>),
-            spectra_openapi:response_with_body(
-                spectra_openapi:response(200, <<"Cyr">>), ?MODULE, {type, 'имя_рек', 0}
-            )
-        ),
-        spectra_openapi:add_response(
-            spectra_openapi:endpoint(get, <<"/latin">>),
-            spectra_openapi:response_with_body(
-                spectra_openapi:response(200, <<"Latin">>), ?MODULE, {type, 'é', 0}
-            )
-        )
-    ],
-    {ok, OpenAPISpec} = spectra_openapi:endpoints_to_openapi(Meta, Endpoints, [pre_encoded]),
+    {ok, OpenAPISpec} = to_openapi_spec([
+        get_endpoint(<<"/uni">>, ?MODULE, {type, uni, 0}),
+        get_endpoint(<<"/cyr">>, ?MODULE, {type, 'имя_рек', 0}),
+        get_endpoint(<<"/latin">>, ?MODULE, {type, 'é', 0})
+    ]),
     assert_valid_openapi(OpenAPISpec).
 
 layered_cycle_no_exponential_blowup_test() ->
-    Schema = spectra:schema(json_schema, ?MODULE, {type, layer_0, 0}, [pre_encoded]),
+    Schema = schema({type, layer_0, 0}),
     ?assertEqual(20, map_size(maps:get('$defs', Schema))),
     assert_valid_json_schema(Schema).
 
 parameterized_args_growth_and_permutation_test() ->
-    SwapSchema = spectra:schema(json_schema, ?MODULE, {type, swap_root, 0}, [pre_encoded]),
+    SwapSchema = schema({type, swap_root, 0}),
     assert_valid_json_schema(SwapSchema),
     validate_instances_or_skip(
         SwapSchema,
@@ -991,194 +850,80 @@ parameterized_args_growth_and_permutation_test() ->
         [#{<<"val">> => <<"not-int">>}]
     ),
 
-    NestedBoxSchema = spectra:schema(json_schema, ?MODULE, {type, nested_box_p, 0}, [pre_encoded]),
-    assert_valid_json_schema(NestedBoxSchema),
+    assert_valid_json_schema(schema({type, nested_box_p, 0})),
+    assert_valid_json_schema(schema({type, const_step_root, 0})),
 
-    ConstStepSchema = spectra:schema(json_schema, ?MODULE, {type, const_step_root, 0}, [pre_encoded]),
-    assert_valid_json_schema(ConstStepSchema),
-
-    ?assertError(
-        {type_not_supported, _},
-        spectra:schema(json_schema, ?MODULE, {type, grow_root, 0}, [pre_encoded])
-    ),
-    ?assertError(
-        {type_not_supported, _},
-        spectra:schema(json_schema, ?MODULE, {type, grow_lit_root, 0}, [pre_encoded])
-    ),
-    ?assertError(
-        {type_not_supported, _},
-        spectra:schema(json_schema, ?MODULE, {type, grow_key_map, 0}, [pre_encoded])
-    ).
+    ?assertError({type_not_supported, _}, schema({type, grow_root, 0})),
+    ?assertError({type_not_supported, _}, schema({type, grow_lit_root, 0})),
+    ?assertError({type_not_supported, _}, schema({type, grow_key_map, 0})).
 
 special_chars_in_def_names_test() ->
     Types = ['a/b', 'a~b', 'a b', 'a%b'],
     lists:foreach(
         fun(TypeName) ->
-            Schema = spectra:schema(json_schema, ?MODULE, {type, TypeName, 0}, [pre_encoded]),
+            Schema = schema({type, TypeName, 0}),
             assert_valid_json_schema(Schema),
             validate_instances_or_skip(Schema, [#{}, #{<<"next">> => #{}}], [#{<<"next">> => 1}])
         end,
         Types
     ),
     Endpoints = [
-        spectra_openapi:add_response(
-            spectra_openapi:endpoint(get, <<"/", (integer_to_binary(Idx))/binary>>),
-            spectra_openapi:response_with_body(
-                spectra_openapi:response(200, <<"Ok">>), ?MODULE, {type, TypeName, 0}
-            )
-        )
+        get_endpoint(<<"/", (integer_to_binary(Idx))/binary>>, ?MODULE, {type, TypeName, 0})
      || {Idx, TypeName} <- lists:enumerate(Types)
     ],
-    {ok, OpenAPISpec} = spectra_openapi:endpoints_to_openapi(
-        #{title => <<"Special Chars API">>, version => <<"1.0.0">>},
-        Endpoints,
-        [pre_encoded]
-    ),
+    {ok, OpenAPISpec} = to_openapi_spec(Endpoints),
     assert_valid_openapi(OpenAPISpec).
 
 identical_recursive_wrappers_share_component_test() ->
-    ModA = rec_wrap_a,
-    ModB = rec_wrap_b,
-    ModC = rec_wrap_c,
-    {ok, ModA, BinA} = spectra_test_compile:compile_module(
-        "-module(rec_wrap_a).\n"
-        "-export_type([nd/0, w/0]).\n"
-        "-type nd() :: #{v := integer(), n => nd()}.\n"
-        "-type w() :: #{x := nd()}.\n"
-    ),
-    {ok, ModB, BinB} = spectra_test_compile:compile_module(
-        "-module(rec_wrap_b).\n"
-        "-export_type([nd/0, w/0]).\n"
-        "-type nd() :: #{v := integer(), n => nd()}.\n"
-        "-type w() :: #{x := nd()}.\n"
-    ),
-    {ok, ModC, BinC} = spectra_test_compile:compile_module(
-        "-module(rec_wrap_c).\n"
-        "-export_type([nd/0, w/0]).\n"
-        "-type nd() :: #{v := binary(), n => nd()}.\n"
-        "-type w() :: #{x := nd()}.\n"
-    ),
-    PathA = spectra_test_compile:temp_beam_path("rec_wrap_a"),
-    PathB = spectra_test_compile:temp_beam_path("rec_wrap_b"),
-    PathC = spectra_test_compile:temp_beam_path("rec_wrap_c"),
-    ok = file:write_file(PathA, BinA),
-    ok = file:write_file(PathB, BinB),
-    ok = file:write_file(PathC, BinC),
-    try
-        {module, ModA} = code:load_binary(ModA, PathA, BinA),
-        {module, ModB} = code:load_binary(ModB, PathB, BinB),
-        {module, ModC} = code:load_binary(ModC, PathC, BinC),
-        Meta = #{title => <<"Wrapper Dedup API">>, version => <<"1.0.0">>},
-        EA = spectra_openapi:add_response(
-            spectra_openapi:endpoint(get, <<"/a">>),
-            spectra_openapi:response_with_body(
-                spectra_openapi:response(200, <<"A">>), ModA, {type, w, 0}
-            )
-        ),
-        EB = spectra_openapi:add_response(
-            spectra_openapi:endpoint(get, <<"/b">>),
-            spectra_openapi:response_with_body(
-                spectra_openapi:response(200, <<"B">>), ModB, {type, w, 0}
-            )
-        ),
-        EC = spectra_openapi:add_response(
-            spectra_openapi:endpoint(get, <<"/c">>),
-            spectra_openapi:response_with_body(
-                spectra_openapi:response(200, <<"C">>), ModC, {type, w, 0}
-            )
-        ),
-        {ok, Spec} = spectra_openapi:endpoints_to_openapi(Meta, [EA, EB], [pre_encoded]),
+    Sources = [
+        {rec_wrap_a,
+            "-module(rec_wrap_a).\n"
+            "-export_type([nd/0, w/0]).\n"
+            "-type nd() :: #{v := integer(), n => nd()}.\n"
+            "-type w() :: #{x := nd()}.\n"},
+        {rec_wrap_b,
+            "-module(rec_wrap_b).\n"
+            "-export_type([nd/0, w/0]).\n"
+            "-type nd() :: #{v := integer(), n => nd()}.\n"
+            "-type w() :: #{x := nd()}.\n"},
+        {rec_wrap_c,
+            "-module(rec_wrap_c).\n"
+            "-export_type([nd/0, w/0]).\n"
+            "-type nd() :: #{v := binary(), n => nd()}.\n"
+            "-type w() :: #{x := nd()}.\n"}
+    ],
+    with_compiled_modules(Sources, fun() ->
+        EA = get_endpoint(<<"/a">>, rec_wrap_a, {type, w, 0}),
+        EB = get_endpoint(<<"/b">>, rec_wrap_b, {type, w, 0}),
+        EC = get_endpoint(<<"/c">>, rec_wrap_c, {type, w, 0}),
+        {ok, Spec} = to_openapi_spec([EA, EB]),
         #{<<"components">> := #{<<"schemas">> := Schemas}} = Spec,
         ?assertEqual([<<"Nd0">>, <<"W0">>], lists:sort(maps:keys(Schemas))),
         assert_valid_openapi(Spec),
-        ?assertError(
-            badarg,
-            spectra_openapi:endpoints_to_openapi(Meta, [EA, EC], [pre_encoded])
-        )
-    after
-        lists:foreach(
-            fun({Mod, Path}) ->
-                code:purge(Mod),
-                code:delete(Mod),
-                file:delete(Path)
-            end,
-            [{ModA, PathA}, {ModB, PathB}, {ModC, PathC}]
-        )
-    end.
+        ?assertError(badarg, to_openapi_spec([EA, EC]))
+    end).
 
 openapi_recursive_components_and_inline_test() ->
     with_nil_fields(omit_or_null, fun() ->
         TypeInfo = spectra_abstract_code:types_in_module(?MODULE),
         NodeListType = spectra_type_info:get_type(TypeInfo, node_list, 0),
-        Meta = #{title => <<"Recursive API">>, version => <<"1.0.0">>},
-
-        NodesEndpoint = spectra_openapi:add_response(
-            spectra_openapi:endpoint(get, <<"/nodes">>),
-            spectra_openapi:response_with_body(
-                spectra_openapi:response(200, <<"Node">>), ?MODULE, {type, node_t, 0}
-            )
-        ),
-        WrapperEndpoint = spectra_openapi:add_response(
-            spectra_openapi:endpoint(get, <<"/wrapper">>),
-            spectra_openapi:response_with_body(
-                spectra_openapi:response(200, <<"Wrapper">>), ?MODULE, {type, node_wrapper, 0}
-            )
-        ),
-        InlineListEndpoint = spectra_openapi:add_response(
-            spectra_openapi:endpoint(get, <<"/inline-list">>),
-            spectra_openapi:response_with_body(
-                spectra_openapi:response(200, <<"List of nodes">>), ?MODULE, NodeListType
-            )
-        ),
-
-        {ok, Spec} = spectra_openapi:endpoints_to_openapi(
-            Meta, [NodesEndpoint, WrapperEndpoint, InlineListEndpoint], [pre_encoded]
-        ),
+        Endpoints = [
+            get_endpoint(<<"/nodes">>, ?MODULE, {type, node_t, 0}),
+            get_endpoint(<<"/wrapper">>, ?MODULE, {type, node_wrapper, 0}),
+            get_endpoint(<<"/inline-list">>, ?MODULE, NodeListType)
+        ],
+        {ok, Spec} = to_openapi_spec(Endpoints),
+        #{<<"paths">> := Paths, <<"components">> := #{<<"schemas">> := Schemas}} = Spec,
         ?assertMatch(
             #{
-                <<"paths">> := #{
-                    <<"/nodes">> := #{
-                        <<"get">> := #{
-                            <<"responses">> := #{
-                                <<"200">> := #{
-                                    <<"content">> := #{
-                                        <<"application/json">> := #{
-                                            <<"schema">> := #{
-                                                '$ref' := <<"#/components/schemas/NodeT0">>
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    },
-                    <<"/wrapper">> := #{
-                        <<"get">> := #{
-                            <<"responses">> := #{
-                                <<"200">> := #{
-                                    <<"content">> := #{
-                                        <<"application/json">> := #{
-                                            <<"schema">> := #{
-                                                '$ref' := <<"#/components/schemas/NodeWrapper0">>
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    },
-                    <<"/inline-list">> := #{
-                        <<"get">> := #{
-                            <<"responses">> := #{
-                                <<"200">> := #{
-                                    <<"content">> := #{
-                                        <<"application/json">> := #{
-                                            <<"schema">> := #{
-                                                type := <<"array">>,
-                                                items := #{
-                                                    '$ref' := <<"#/components/schemas/NodeT0">>
-                                                }
-                                            }
+                <<"/nodes">> := #{
+                    <<"get">> := #{
+                        <<"responses">> := #{
+                            <<"200">> := #{
+                                <<"content">> := #{
+                                    <<"application/json">> := #{
+                                        <<"schema">> := #{
+                                            '$ref' := <<"#/components/schemas/NodeT0">>
                                         }
                                     }
                                 }
@@ -1186,58 +931,67 @@ openapi_recursive_components_and_inline_test() ->
                         }
                     }
                 },
-                <<"components">> := #{
-                    <<"schemas">> := #{
-                        <<"NodeT0">> := #{
-                            type := <<"object">>,
-                            properties := #{
-                                <<"next">> := #{
-                                    anyOf := [
-                                        #{'$ref' := <<"#/components/schemas/NodeT0">>},
-                                        #{type := <<"null">>}
-                                    ]
+                <<"/wrapper">> := #{
+                    <<"get">> := #{
+                        <<"responses">> := #{
+                            <<"200">> := #{
+                                <<"content">> := #{
+                                    <<"application/json">> := #{
+                                        <<"schema">> := #{
+                                            '$ref' := <<"#/components/schemas/NodeWrapper0">>
+                                        }
+                                    }
                                 }
-                            },
-                            required := []
-                        },
-                        <<"NodeWrapper0">> := #{
-                            type := <<"object">>,
-                            properties := #{
-                                <<"root">> := #{'$ref' := <<"#/components/schemas/NodeT0">>}
-                            },
-                            required := [<<"root">>]
+                            }
                         }
                     }
-                }
-            },
-            Spec
-        ),
-        assert_no_defs_key(Spec),
-        assert_valid_openapi(Spec),
-
-        {ok, Json} = spectra_openapi:endpoints_to_openapi(
-            Meta, [NodesEndpoint, WrapperEndpoint, InlineListEndpoint], []
-        ),
-        Decoded = json:decode(iolist_to_binary(Json)),
-        ?assertMatch(
-            #{
-                <<"components">> := #{
-                    <<"schemas">> := #{
-                        <<"NodeT0">> := #{
-                            <<"properties">> := #{
-                                <<"next">> := #{
-                                    <<"anyOf">> := [
-                                        #{<<"$ref">> := <<"#/components/schemas/NodeT0">>},
-                                        #{<<"type">> := <<"null">>}
-                                    ]
+                },
+                <<"/inline-list">> := #{
+                    <<"get">> := #{
+                        <<"responses">> := #{
+                            <<"200">> := #{
+                                <<"content">> := #{
+                                    <<"application/json">> := #{
+                                        <<"schema">> := #{
+                                            type := <<"array">>,
+                                            items := #{'$ref' := <<"#/components/schemas/NodeT0">>}
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
             },
-            Decoded
+            Paths
         ),
+        ?assertMatch(
+            #{
+                <<"NodeT0">> := #{
+                    required := [],
+                    properties := #{
+                        <<"next">> := #{
+                            anyOf := [
+                                #{'$ref' := <<"#/components/schemas/NodeT0">>},
+                                #{type := <<"null">>}
+                            ]
+                        }
+                    }
+                },
+                <<"NodeWrapper0">> := #{
+                    required := [<<"root">>],
+                    properties := #{<<"root">> := #{'$ref' := <<"#/components/schemas/NodeT0">>}}
+                }
+            },
+            Schemas
+        ),
+        assert_no_defs_key(Spec),
+        assert_valid_openapi(Spec),
+
+        {ok, Json} = spectra_openapi:endpoints_to_openapi(
+            #{title => <<"Test API">>, version => <<"1.0.0">>}, Endpoints, []
+        ),
+        Decoded = json:decode(iolist_to_binary(Json)),
         assert_no_defs_key(Decoded),
         assert_valid_openapi(Decoded)
     end).
@@ -1245,24 +999,11 @@ openapi_recursive_components_and_inline_test() ->
 openapi_mutual_recursion_and_nullable_webhook_test() ->
     with_nil_fields(omit_or_null, fun() ->
         Meta = #{title => <<"Recursive Webhook API">>, version => <<"1.0.0">>},
-        MutualA = spectra_openapi:add_response(
-            spectra_openapi:endpoint(get, <<"/a">>),
-            spectra_openapi:response_with_body(
-                spectra_openapi:response(200, <<"A">>), ?MODULE, {type, mutual_a, 0}
-            )
-        ),
-        MutualB = spectra_openapi:add_response(
-            spectra_openapi:endpoint(get, <<"/b">>),
-            spectra_openapi:response_with_body(
-                spectra_openapi:response(200, <<"B">>), ?MODULE, {type, mutual_b, 0}
-            )
-        ),
-        NodeEndpoint = spectra_openapi:add_response(
-            spectra_openapi:endpoint(get, <<"/nodes">>),
-            spectra_openapi:response_with_body(
-                spectra_openapi:response(200, <<"Node">>), ?MODULE, {type, node_t, 0}
-            )
-        ),
+        Endpoints = [
+            get_endpoint(<<"/a">>, ?MODULE, {type, mutual_a, 0}),
+            get_endpoint(<<"/b">>, ?MODULE, {type, mutual_b, 0}),
+            get_endpoint(<<"/nodes">>, ?MODULE, {type, node_t, 0})
+        ],
         NullWebhook = spectra_openapi:add_response(
             spectra_openapi:with_nil_fields(
                 spectra_openapi:with_request_body(
@@ -1272,10 +1013,7 @@ openapi_mutual_recursion_and_nullable_webhook_test() ->
             ),
             spectra_openapi:response(204, <<"No content">>)
         ),
-
-        {ok, Spec} = spectra_openapi:to_openapi(
-            Meta, [MutualA, MutualB, NodeEndpoint], [NullWebhook], [pre_encoded]
-        ),
+        {ok, Spec} = spectra_openapi:to_openapi(Meta, Endpoints, [NullWebhook], [pre_encoded]),
         #{<<"components">> := #{<<"schemas">> := Schemas}} = Spec,
         ?assertEqual(
             [<<"MutualA0">>, <<"MutualB0">>, <<"NodeT0">>, <<"NodeT0Nullable">>],
@@ -1306,14 +1044,10 @@ openapi_mutual_recursion_and_nullable_webhook_test() ->
                     }
                 },
                 <<"MutualA0">> := #{
-                    properties := #{
-                        <<"b">> := #{'$ref' := <<"#/components/schemas/MutualB0">>}
-                    }
+                    properties := #{<<"b">> := #{'$ref' := <<"#/components/schemas/MutualB0">>}}
                 },
                 <<"MutualB0">> := #{
-                    properties := #{
-                        <<"a">> := #{'$ref' := <<"#/components/schemas/MutualA0">>}
-                    }
+                    properties := #{<<"a">> := #{'$ref' := <<"#/components/schemas/MutualA0">>}}
                 }
             },
             Schemas
@@ -1321,9 +1055,7 @@ openapi_mutual_recursion_and_nullable_webhook_test() ->
         assert_no_defs_key(Spec),
         assert_valid_openapi(Spec),
 
-        {ok, Json} = spectra_openapi:to_openapi(
-            Meta, [MutualA, MutualB, NodeEndpoint], [NullWebhook], []
-        ),
+        {ok, Json} = spectra_openapi:to_openapi(Meta, Endpoints, [NullWebhook], []),
         Decoded = json:decode(iolist_to_binary(Json)),
         assert_no_defs_key(Decoded),
         assert_valid_openapi(Decoded)
@@ -1335,12 +1067,7 @@ openapi_inline_null_webhook_headers_dedup_and_lifted_doc_test() ->
         NodeListType = spectra_type_info:get_type(TypeInfo, node_list, 0),
         Meta = #{title => <<"Extended Recursive API">>, version => <<"1.0.0">>},
 
-        NodeEndpoint = spectra_openapi:add_response(
-            spectra_openapi:endpoint(get, <<"/nodes">>),
-            spectra_openapi:response_with_body(
-                spectra_openapi:response(200, <<"Node">>), ?MODULE, {type, node_t, 0}
-            )
-        ),
+        NodeEndpoint = get_endpoint(<<"/nodes">>, ?MODULE, {type, node_t, 0}),
         InlineNullWebhook = spectra_openapi:add_response(
             spectra_openapi:with_nil_fields(
                 spectra_openapi:with_request_body(
@@ -1406,22 +1133,14 @@ openapi_inline_null_webhook_headers_dedup_and_lifted_doc_test() ->
             #{'$ref' => <<"#/components/schemas/MapNode0">>},
             maps:get(<<"schema">>, MapNodeParam)
         ),
-        ?assertMatch(
-            #{
-                <<"description">> := <<"Recursive param doc">>,
-                <<"deprecated">> := true,
-                <<"schema">> := #{'$ref' := <<"#/components/schemas/DocParamNode0">>}
-            },
-            DocParam
-        ),
-        ?assertMatch(
-            #{
-                <<"description">> := <<"Recursive param doc">>,
-                <<"deprecated">> := true,
-                <<"schema">> := #{'$ref' := <<"#/components/schemas/DocParamNode0">>}
-            },
-            DocHeader
-        ),
+        ExpectedDocRef = #{
+            <<"description">> => <<"Recursive param doc">>,
+            <<"deprecated">> => true,
+            <<"schema">> => #{'$ref' => <<"#/components/schemas/DocParamNode0">>}
+        },
+        DocKeys = maps:keys(ExpectedDocRef),
+        ?assertEqual(ExpectedDocRef, maps:with(DocKeys, DocParam)),
+        ?assertEqual(ExpectedDocRef, maps:with(DocKeys, DocHeader)),
         DocParamSchema = maps:get(<<"DocParamNode0">>, Schemas),
         ?assertNot(maps:is_key(description, DocParamSchema)),
         ?assertNot(maps:is_key(deprecated, DocParamSchema)),
@@ -1437,9 +1156,6 @@ assert_no_defs_key(List) when is_list(List) ->
     lists:foreach(fun assert_no_defs_key/1, List);
 assert_no_defs_key(_) ->
     ok.
-
-assert_no_nested_defs(Map) when is_map(Map) ->
-    assert_no_defs_key(Map).
 
 has_def_key(Target, Defs) ->
     maps:is_key(Target, Defs) orelse

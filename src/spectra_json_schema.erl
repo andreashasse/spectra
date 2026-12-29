@@ -11,7 +11,8 @@
     to_inline_schema_with_state/4,
     to_component_schema/5,
     get_defs/1,
-    get_ref_names/1
+    get_ref_names/1,
+    rewrite_schema_refs/2
 ]).
 
 -ignore_xref([to_schema/3, add_schema_version/1]).
@@ -264,6 +265,58 @@ to_component_schema(TypeInfo, TypeRef, ComponentName, Config, State) ->
             )
     end.
 
+-spec with_active_frame(
+    ref_key(),
+    name_source(),
+    schema_state(),
+    fun((schema_state()) -> {Result, schema_state()})
+) ->
+    {Result, pos_integer(), pos_integer() | infinity, boolean(), schema_state()}.
+with_active_frame(RefKey, NameSource, State, Fun) ->
+    MyDepth = State#schema_state.depth + 1,
+    MyContainerDepth = State#schema_state.container_depth,
+    ParentMinBack = State#schema_state.min_back_depth,
+    EnteredFromContainer = State#schema_state.inside_container,
+    State1 = State#schema_state{
+        depth = MyDepth,
+        inside_container = false,
+        min_back_depth = infinity,
+        active = (State#schema_state.active)#{
+            RefKey => {MyDepth, MyContainerDepth, NameSource}
+        }
+    },
+    {Result, State2} = Fun(State1),
+    ChildMinBack = State2#schema_state.min_back_depth,
+    PropagatedMinBack = propagate_min_back(ChildMinBack, MyDepth),
+    State3 = State2#schema_state{
+        depth = MyDepth - 1,
+        inside_container = EnteredFromContainer,
+        min_back_depth = min_depth(ParentMinBack, PropagatedMinBack),
+        active = maps:remove(RefKey, State2#schema_state.active)
+    },
+    {Result, MyDepth, ChildMinBack, EnteredFromContainer, State3}.
+
+-spec store_def_ref(binary(), json_schema_object(), schema_state()) ->
+    {json_schema_object(), schema_state()}.
+store_def_ref(DefName, Schema, State) ->
+    RefPrefix = State#schema_state.ref_prefix,
+    State1 = State#schema_state{defs = (State#schema_state.defs)#{DefName => Schema}},
+    {#{'$ref' => <<RefPrefix/binary, DefName/binary>>}, State1}.
+
+-spec in_container(schema_state(), fun((schema_state()) -> {Result, schema_state()})) ->
+    {Result, schema_state()}.
+in_container(State, Fun) ->
+    State1 = State#schema_state{
+        container_depth = State#schema_state.container_depth + 1,
+        inside_container = true
+    },
+    {Result, State2} = Fun(State1),
+    State3 = State2#schema_state{
+        container_depth = State#schema_state.container_depth,
+        inside_container = State#schema_state.inside_container
+    },
+    {Result, State3}.
+
 -spec expand_component_root(
     spectra:type_info(),
     module(),
@@ -279,40 +332,26 @@ to_component_schema(TypeInfo, TypeRef, ComponentName, Config, State) ->
 expand_component_root(
     TypeInfo, Module, TypeRef, SpType, RootKey, RootDefKey, ComponentName, Config, State
 ) ->
-    MyDepth = State#schema_state.depth + 1,
-    MyContainerDepth = State#schema_state.container_depth,
-    ParentMinBack = State#schema_state.min_back_depth,
-    EnteredFromContainer = State#schema_state.inside_container,
-    State1 = State#schema_state{
-        depth = MyDepth,
-        inside_container = false,
-        min_back_depth = infinity,
-        active = (State#schema_state.active)#{
-            RootKey => {MyDepth, MyContainerDepth, {name, ComponentName}}
-        }
-    },
-    {RawSchema, State2} =
-        case try_codec_schema_with_state(TypeInfo, Module, TypeRef, SpType, Config, State1) of
-            {ok, CodecSchema, StCodec} ->
-                {maps:remove('$schema', CodecSchema), StCodec};
-            {continue, StContinue} ->
-                {Res, StExp} = to_schema_for_sp_type(TypeInfo, SpType, Config, StContinue),
-                {unwrap_schema(Res, SpType), StExp}
-        end,
-    ChildMinBack = State2#schema_state.min_back_depth,
-    PropagatedMinBack = propagate_min_back(ChildMinBack, MyDepth),
-    State3 = State2#schema_state{
-        depth = MyDepth - 1,
-        inside_container = EnteredFromContainer,
-        min_back_depth = min_depth(ParentMinBack, PropagatedMinBack),
-        active = maps:remove(RootKey, State2#schema_state.active)
-    },
-    case State3#schema_state.ref_names of
+    {RawSchema, _MyDepth, _ChildMinBack, _EnteredFromContainer, State1} = with_active_frame(
+        RootKey,
+        {name, ComponentName},
+        State,
+        fun(St) ->
+            case try_codec_schema_with_state(TypeInfo, Module, TypeRef, SpType, Config, St) of
+                {ok, CodecSchema, StCodec} ->
+                    {maps:remove('$schema', CodecSchema), StCodec};
+                {continue, StContinue} ->
+                    {Res, StExp} = to_schema_for_sp_type(TypeInfo, SpType, Config, StContinue),
+                    {unwrap_schema(Res, SpType), StExp}
+            end
+        end
+    ),
+    case State1#schema_state.ref_names of
         #{RootDefKey := DefName} ->
-            State4 = State3#schema_state{defs = (State3#schema_state.defs)#{DefName => RawSchema}},
-            {RawSchema, State4};
+            {_, State2} = store_def_ref(DefName, RawSchema, State1),
+            {RawSchema, State2};
         #{} ->
-            {RawSchema, State3}
+            {RawSchema, State1}
     end.
 
 -spec attach_defs(json_schema_object(), #{binary() => json_schema_object()}) ->
@@ -340,16 +379,14 @@ resolve_name_source({Module, TypeRef}) when is_atom(Module), is_tuple(TypeRef) -
 
 -spec type_ref_to_def_name(spectra:sp_type_reference()) -> binary().
 type_ref_to_def_name({type, TypeName, Arity}) ->
-    TypeStr = atom_to_list(TypeName),
-    Words = string:split(TypeStr, "_", all),
-    PascalCase = lists:map(fun capitalize_word/1, Words),
-    ArityStr = integer_to_list(Arity),
-    sanitize_def_name([PascalCase, ArityStr]);
+    sanitize_def_name([pascal_case_atom(TypeName), integer_to_list(Arity)]);
 type_ref_to_def_name({record, RecordName}) ->
-    TypeStr = atom_to_list(RecordName),
-    Words = string:split(TypeStr, "_", all),
-    PascalCase = lists:map(fun capitalize_word/1, Words),
-    sanitize_def_name(PascalCase).
+    sanitize_def_name(pascal_case_atom(RecordName)).
+
+-spec pascal_case_atom(atom()) -> [unicode:chardata()].
+pascal_case_atom(Atom) ->
+    Words = string:split(atom_to_list(Atom), "_", all),
+    lists:map(fun capitalize_word/1, Words).
 
 capitalize_word([]) ->
     [];
@@ -449,57 +486,30 @@ expand_maybe_codec_ref(
     TypeInfo, Module, TypeRef, TargetType, RefKey, NameSource, Config, State, ExpandFun
 ) ->
     DefKey = {RefKey, config_key(Config)},
-    RefPrefix = State#schema_state.ref_prefix,
-    case check_ref_cache_or_cycle(DefKey, RefKey, RefPrefix, TargetType, State) of
+    case check_ref_cache_or_cycle(DefKey, RefKey, TargetType, State) of
         {hit, Result, State1} ->
             {Result, State1};
         miss ->
-            MyDepth = State#schema_state.depth + 1,
-            MyContainerDepth = State#schema_state.container_depth,
-            ParentMinBack = State#schema_state.min_back_depth,
-            EnteredFromContainer = State#schema_state.inside_container,
-            State1 = State#schema_state{
-                depth = MyDepth,
-                inside_container = false,
-                min_back_depth = infinity,
-                active = (State#schema_state.active)#{
-                    RefKey => {MyDepth, MyContainerDepth, NameSource}
-                }
-            },
-            case
-                try_codec_schema_with_state(TypeInfo, Module, TypeRef, TargetType, Config, State1)
-            of
-                {ok, CodecSchema, State2} ->
-                    ChildMinBack = State2#schema_state.min_back_depth,
-                    PropagatedMinBack = propagate_min_back(ChildMinBack, MyDepth),
-                    State3 = State2#schema_state{
-                        depth = MyDepth - 1,
-                        inside_container = EnteredFromContainer,
-                        min_back_depth = min_depth(ParentMinBack, PropagatedMinBack),
-                        active = maps:remove(RefKey, State2#schema_state.active)
-                    },
-                    case State3#schema_state.ref_names of
-                        #{DefKey := DefName} ->
-                            State4 = State3#schema_state{
-                                defs = (State3#schema_state.defs)#{DefName => CodecSchema}
-                            },
-                            {#{'$ref' => <<RefPrefix/binary, DefName/binary>>}, State4};
-                        #{} ->
-                            {CodecSchema, State3}
-                    end;
-                {continue, State2} ->
-                    finish_new_ref(
-                        DefKey,
-                        RefKey,
-                        NameSource,
-                        RefPrefix,
-                        MyDepth,
-                        ParentMinBack,
-                        EnteredFromContainer,
-                        State2,
-                        ExpandFun
-                    )
-            end
+            {TagResult, MyDepth, ChildMinBack, EnteredFromContainer, State1} = with_active_frame(
+                RefKey,
+                NameSource,
+                State,
+                fun(St) ->
+                    case
+                        try_codec_schema_with_state(
+                            TypeInfo, Module, TypeRef, TargetType, Config, St
+                        )
+                    of
+                        {ok, CodecSchema, StCodec} ->
+                            {{codec, CodecSchema}, StCodec};
+                        {continue, StContinue} ->
+                            ExpandFun(StContinue)
+                    end
+                end
+            ),
+            finalize_ref(
+                TagResult, DefKey, NameSource, MyDepth, ChildMinBack, EnteredFromContainer, State1
+            )
     end.
 
 -spec expand_ref(
@@ -513,41 +523,24 @@ expand_maybe_codec_ref(
     {schema_result(), schema_state()}.
 expand_ref(RefKey, NameSource, TargetType, Config, State, ExpandFun) ->
     DefKey = {RefKey, config_key(Config)},
-    RefPrefix = State#schema_state.ref_prefix,
-    case check_ref_cache_or_cycle(DefKey, RefKey, RefPrefix, TargetType, State) of
+    case check_ref_cache_or_cycle(DefKey, RefKey, TargetType, State) of
         {hit, Result, State1} ->
             {Result, State1};
         miss ->
-            MyDepth = State#schema_state.depth + 1,
-            MyContainerDepth = State#schema_state.container_depth,
-            ParentMinBack = State#schema_state.min_back_depth,
-            EnteredFromContainer = State#schema_state.inside_container,
-            State1 = State#schema_state{
-                depth = MyDepth,
-                inside_container = false,
-                min_back_depth = infinity,
-                active = (State#schema_state.active)#{
-                    RefKey => {MyDepth, MyContainerDepth, NameSource}
-                }
-            },
-            finish_new_ref(
-                DefKey,
-                RefKey,
-                NameSource,
-                RefPrefix,
-                MyDepth,
-                ParentMinBack,
-                EnteredFromContainer,
-                State1,
-                ExpandFun
+            {Result, MyDepth, ChildMinBack, EnteredFromContainer, State1} = with_active_frame(
+                RefKey, NameSource, State, ExpandFun
+            ),
+            finalize_ref(
+                Result, DefKey, NameSource, MyDepth, ChildMinBack, EnteredFromContainer, State1
             )
     end.
 
 -spec check_ref_cache_or_cycle(
-    def_key(), ref_key(), binary(), spectra:sp_type(), schema_state()
+    def_key(), ref_key(), spectra:sp_type(), schema_state()
 ) ->
     {hit, schema_result(), schema_state()} | miss.
-check_ref_cache_or_cycle(DefKey, RefKey, RefPrefix, TargetType, State) ->
+check_ref_cache_or_cycle(DefKey, RefKey, TargetType, State) ->
+    RefPrefix = State#schema_state.ref_prefix,
     case {State#schema_state.ref_names, State#schema_state.active} of
         {#{DefKey := DefName}, #{RefKey := {AncestorDepth, AncestorContainerDepth, _}}} ->
             case State#schema_state.container_depth =:= AncestorContainerDepth of
@@ -581,66 +574,41 @@ check_ref_cache_or_cycle(DefKey, RefKey, RefPrefix, TargetType, State) ->
             end
     end.
 
--spec finish_new_ref(
+-spec finalize_ref(
+    schema_result() | {codec, json_schema_object()},
     def_key(),
-    ref_key(),
     name_source(),
-    binary(),
     pos_integer(),
     pos_integer() | infinity,
     boolean(),
-    schema_state(),
-    fun((schema_state()) -> {schema_result(), schema_state()})
+    schema_state()
 ) ->
     {schema_result(), schema_state()}.
-finish_new_ref(
-    DefKey,
-    RefKey,
-    NameSource,
-    RefPrefix,
-    MyDepth,
-    ParentMinBack,
-    EnteredFromContainer,
-    State1,
-    ExpandFun
-) ->
-    {Result, State2} = ExpandFun(State1),
-    ChildMinBack = State2#schema_state.min_back_depth,
-    PropagatedMinBack = propagate_min_back(ChildMinBack, MyDepth),
-    State3 = State2#schema_state{
-        depth = MyDepth - 1,
-        inside_container = EnteredFromContainer,
-        min_back_depth = min_depth(ParentMinBack, PropagatedMinBack),
-        active = maps:remove(RefKey, State2#schema_state.active)
-    },
-    case Result of
-        unguarded_cycle ->
-            {unguarded_cycle, State3};
-        Schema ->
-            case State3#schema_state.ref_names of
-                #{DefKey := DefName} ->
-                    State4 = State3#schema_state{
-                        defs = (State3#schema_state.defs)#{DefName => Schema}
-                    },
-                    {#{'$ref' => <<RefPrefix/binary, DefName/binary>>}, State4};
-                #{} when
-                    is_integer(ChildMinBack),
-                    ChildMinBack < MyDepth,
-                    EnteredFromContainer
-                ->
-                    case is_bare_ref(Schema) of
-                        true ->
-                            {Schema, State3};
-                        false ->
-                            {DefName, State4} = allocate_def_name(DefKey, NameSource, State3),
-                            State5 = State4#schema_state{
-                                defs = (State4#schema_state.defs)#{DefName => Schema}
-                            },
-                            {#{'$ref' => <<RefPrefix/binary, DefName/binary>>}, State5}
-                    end;
-                #{} ->
-                    {Schema, State3}
-            end
+finalize_ref({codec, CodecSchema}, DefKey, _NameSource, _MyDepth, _ChildMinBack, _Entered, State) ->
+    case State#schema_state.ref_names of
+        #{DefKey := DefName} -> store_def_ref(DefName, CodecSchema, State);
+        #{} -> {CodecSchema, State}
+    end;
+finalize_ref(unguarded_cycle, _DefKey, _NameSource, _MyDepth, _ChildMinBack, _Entered, State) ->
+    {unguarded_cycle, State};
+finalize_ref(Schema, DefKey, NameSource, MyDepth, ChildMinBack, EnteredFromContainer, State) ->
+    case State#schema_state.ref_names of
+        #{DefKey := DefName} ->
+            store_def_ref(DefName, Schema, State);
+        #{} when
+            is_integer(ChildMinBack),
+            ChildMinBack < MyDepth,
+            EnteredFromContainer
+        ->
+            case is_bare_ref(Schema) of
+                true ->
+                    {Schema, State};
+                false ->
+                    {DefName, State1} = allocate_def_name(DefKey, NameSource, State),
+                    store_def_ref(DefName, Schema, State1)
+            end;
+        #{} ->
+            {Schema, State}
     end.
 
 -spec try_codec_schema_with_state(
@@ -738,144 +706,82 @@ def_key_to_binary(Key) when is_atom(Key) -> atom_to_binary(Key, utf8).
 
 -spec rewrite_schema_refs(dynamic(), #{binary() => binary()}) -> dynamic().
 rewrite_schema_refs(Map, RewriteMap) when is_map(Map) ->
-    Map1 = rewrite_ref_entry('$ref', Map, RewriteMap),
-    Map2 = rewrite_ref_entry(<<"$ref">>, Map1, RewriteMap),
-    rewrite_schema_child_refs(Map2, RewriteMap);
+    maps:map(
+        fun
+            (Key, Ref) when (Key =:= '$ref' orelse Key =:= <<"$ref">>), is_binary(Ref) ->
+                maps:get(Ref, RewriteMap, Ref);
+            (Key, Value) when
+                Key =:= enum;
+                Key =:= <<"enum">>;
+                Key =:= examples;
+                Key =:= <<"examples">>;
+                Key =:= const;
+                Key =:= <<"const">>
+            ->
+                Value;
+            (_Key, Value) ->
+                rewrite_schema_refs(Value, RewriteMap)
+        end,
+        Map
+    );
+rewrite_schema_refs(List, RewriteMap) when is_list(List) ->
+    [rewrite_schema_refs(Elem, RewriteMap) || Elem <- List];
 rewrite_schema_refs(Other, _RewriteMap) ->
     Other.
 
--spec rewrite_ref_entry('$ref' | binary(), map(), #{binary() => binary()}) -> map().
-rewrite_ref_entry(Key, Map, RewriteMap) ->
-    case Map of
-        #{Key := Ref} when is_binary(Ref) ->
-            case RewriteMap of
-                #{Ref := NewRef} -> Map#{Key => NewRef};
-                #{} -> Map
-            end;
-        #{} ->
-            Map
-    end.
-
--spec rewrite_schema_child_refs(map(), #{binary() => binary()}) -> map().
-rewrite_schema_child_refs(Map, RewriteMap) ->
-    lists:foldl(
-        fun(Key, Acc) ->
-            case Acc of
-                #{Key := Sub} when Key =:= properties; Key =:= <<"properties">> ->
-                    case is_map(Sub) of
-                        true ->
-                            Acc#{
-                                Key => maps:map(
-                                    fun(_P, S) -> rewrite_schema_refs(S, RewriteMap) end, Sub
-                                )
-                            };
-                        false ->
-                            Acc
-                    end;
-                #{Key := Sub} when
-                    Key =:= anyOf;
-                    Key =:= <<"anyOf">>;
-                    Key =:= oneOf;
-                    Key =:= <<"oneOf">>;
-                    Key =:= allOf;
-                    Key =:= <<"allOf">>
-                ->
-                    case is_list(Sub) of
-                        true ->
-                            Acc#{Key => [rewrite_schema_refs(S, RewriteMap) || S <- Sub]};
-                        false ->
-                            Acc
-                    end;
-                #{Key := Sub} when is_map(Sub) ->
-                    Acc#{Key => rewrite_schema_refs(Sub, RewriteMap)};
-                #{} ->
-                    Acc
-            end
-        end,
-        Map,
-        schema_child_keys()
-    ).
-
 -spec hoist_schema_children(map(), schema_state()) -> {map(), schema_state()}.
 hoist_schema_children(Map, State) ->
-    lists:foldl(
-        fun(Key, {Acc, St}) ->
-            case Acc of
-                #{Key := Sub} when Key =:= properties; Key =:= <<"properties">> ->
-                    case is_map(Sub) of
-                        true ->
-                            {NewSub, St1} = lists:foldl(
-                                fun({Prop, PropSchema}, {PAcc, PSt}) ->
-                                    {FinalProp, PSt1} = hoist_external_defs(PropSchema, PSt),
-                                    {PAcc#{Prop => FinalProp}, PSt1}
-                                end,
-                                {#{}, St},
-                                lists:sort(maps:to_list(Sub))
-                            ),
-                            {Acc#{Key => NewSub}, St1};
-                        false ->
-                            {Acc, St}
-                    end;
-                #{Key := Sub} when
-                    Key =:= anyOf;
-                    Key =:= <<"anyOf">>;
-                    Key =:= oneOf;
-                    Key =:= <<"oneOf">>;
-                    Key =:= allOf;
-                    Key =:= <<"allOf">>
+    {Entries, State1} = lists:foldl(
+        fun({Key, Val}, {Acc, St}) ->
+            case Key of
+                K when
+                    K =:= enum;
+                    K =:= <<"enum">>;
+                    K =:= examples;
+                    K =:= <<"examples">>;
+                    K =:= const;
+                    K =:= <<"const">>
                 ->
-                    case is_list(Sub) of
-                        true ->
-                            {NewSub, St1} = lists:mapfoldl(
-                                fun hoist_external_defs/2,
-                                St,
-                                Sub
-                            ),
-                            {Acc#{Key => NewSub}, St1};
-                        false ->
-                            {Acc, St}
-                    end;
-                #{Key := Sub} when is_map(Sub) ->
-                    {NewSub, St1} = hoist_external_defs(Sub, St),
-                    {Acc#{Key => NewSub}, St1};
-                #{} ->
-                    {Acc, St}
+                    {[{Key, Val} | Acc], St};
+                K when (K =:= properties orelse K =:= <<"properties">>), is_map(Val) ->
+                    {NewProps, St1} = hoist_map_values(Val, St),
+                    {[{Key, NewProps} | Acc], St1};
+                _ when is_map(Val) ->
+                    {NewVal, St1} = hoist_external_defs(Val, St),
+                    {[{Key, NewVal} | Acc], St1};
+                _ when is_list(Val) ->
+                    {NewVal, St1} = lists:mapfoldl(fun hoist_external_defs/2, St, Val),
+                    {[{Key, NewVal} | Acc], St1};
+                _ ->
+                    {[{Key, Val} | Acc], St}
             end
         end,
-        {Map, State},
-        schema_child_keys()
-    ).
+        {[], State},
+        lists:sort(maps:to_list(Map))
+    ),
+    {maps:from_list(Entries), State1}.
 
--spec schema_child_keys() -> [atom() | binary()].
-schema_child_keys() ->
-    [
-        properties,
-        additionalProperties,
-        items,
-        propertyNames,
-        anyOf,
-        oneOf,
-        allOf,
-        <<"properties">>,
-        <<"additionalProperties">>,
-        <<"items">>,
-        <<"propertyNames">>,
-        <<"anyOf">>,
-        <<"oneOf">>,
-        <<"allOf">>
-    ].
+-spec hoist_map_values(map(), schema_state()) -> {map(), schema_state()}.
+hoist_map_values(Map, State) ->
+    {Entries, State1} = lists:foldl(
+        fun({Key, Val}, {Acc, St}) ->
+            {NewVal, St1} = hoist_external_defs(Val, St),
+            {[{Key, NewVal} | Acc], St1}
+        end,
+        {[], State},
+        lists:sort(maps:to_list(Map))
+    ),
+    {maps:from_list(Entries), State1}.
 
 -spec is_growing_args_ref_key(ref_key(), #{ref_key() => active_entry()}) -> boolean().
 is_growing_args_ref_key({Module, {type, _, _} = TypeRef, [_ | _] = Args, _Meta}, Active) ->
-    CurSize = args_size(Args),
-    SmallerSizes = lists:usort([
-        args_size(PrevArgs)
+    PrevArgsList = [
+        PrevArgs
      || {M, {type, _, _} = TR, PrevArgs, _} <- maps:keys(Active),
         M =:= Module,
-        TR =:= TypeRef,
-        args_size(PrevArgs) < CurSize
-    ]),
-    length(SmallerSizes) >= 2;
+        TR =:= TypeRef
+    ],
+    has_growing_args(Args, PrevArgsList);
 is_growing_args_ref_key(_RefKey, _Active) ->
     false.
 
@@ -883,17 +789,21 @@ is_growing_args_ref_key(_RefKey, _Active) ->
     module(), spectra:sp_type_reference(), [spectra:sp_type()], visited_set()
 ) -> boolean().
 is_growing_args_visited(Module, {type, _, _} = TypeRef, [_ | _] = Args, Visited) ->
-    CurSize = args_size(Args),
-    SmallerSizes = lists:usort([
-        args_size(PrevArgs)
+    PrevArgsList = [
+        PrevArgs
      || {M, TR, PrevArgs} <- maps:keys(Visited),
         M =:= Module,
-        TR =:= TypeRef,
-        args_size(PrevArgs) < CurSize
-    ]),
-    length(SmallerSizes) >= 2;
+        TR =:= TypeRef
+    ],
+    has_growing_args(Args, PrevArgsList);
 is_growing_args_visited(_Module, _TypeRef, _Args, _Visited) ->
     false.
+
+-spec has_growing_args([spectra:sp_type()], [[spectra:sp_type()]]) -> boolean().
+has_growing_args(Args, PrevArgsList) ->
+    CurSize = args_size(Args),
+    Sizes = lists:usort([args_size(PrevArgs) || PrevArgs <- PrevArgsList]),
+    length([S || S <- Sizes, S < CurSize]) >= 2.
 
 -spec args_size([spectra:sp_type()]) -> non_neg_integer().
 args_size(Args) ->
@@ -1290,19 +1200,13 @@ missing_value_schema(Schema, #sp_config{nil_fields = NilFields}) when
 ) ->
     {json_schema_object(), schema_state()}.
 list_item_schema(TypeInfo, ItemType, Config, State) ->
-    State1 = State#schema_state{
-        container_depth = State#schema_state.container_depth + 1,
-        inside_container = true
-    },
-    {RawSchema, State2} = to_schema_for_sp_type(TypeInfo, ItemType, Config, State1),
-    State3 = State2#schema_state{
-        container_depth = State#schema_state.container_depth,
-        inside_container = State#schema_state.inside_container
-    },
+    {RawSchema, State1} = in_container(
+        State, fun(St) -> to_schema_for_sp_type(TypeInfo, ItemType, Config, St) end
+    ),
     ItemSchema = unwrap_schema(RawSchema, ItemType),
     case spectra_type:can_be_missing(TypeInfo, ItemType, Config) of
-        {true, _} -> {allow_null(ItemSchema), State3};
-        false -> {ItemSchema, State3}
+        {true, _} -> {allow_null(ItemSchema), State1};
+        false -> {ItemSchema, State1}
     end.
 
 %% Check if a type can be used as a JSON object key (must be string-like)
@@ -1459,17 +1363,15 @@ add_schema_version(Schema) ->
 ) ->
     {json_schema_object(), schema_state()}.
 map_fields_to_schema(TypeInfo, Fields, Config, State) ->
-    State0 = State#schema_state{
-        container_depth = State#schema_state.container_depth + 1,
-        inside_container = true
-    },
-    {Properties, Required, KeySchemas, ValueSchemas, State1} = process_map_fields(
-        TypeInfo, Fields, #{}, [], [], [], Config, State0
+    {{Properties, Required, KeySchemas, ValueSchemas}, State1} = in_container(
+        State,
+        fun(St) ->
+            {P, R, KS, VS, St1} = process_map_fields(
+                TypeInfo, Fields, #{}, [], [], [], Config, St
+            ),
+            {{P, R, KS, VS}, St1}
+        end
     ),
-    State2 = State1#schema_state{
-        container_depth = State#schema_state.container_depth,
-        inside_container = State#schema_state.inside_container
-    },
     Schema = lists:foldl(
         fun({Key, Value, SkipValue}, Acc) ->
             map_add_if_not_value(Acc, Key, Value, SkipValue)
@@ -1481,7 +1383,7 @@ map_fields_to_schema(TypeInfo, Fields, Config, State) ->
             {propertyNames, property_names(Properties, KeySchemas), undefined}
         ]
     ),
-    {Schema, State2}.
+    {Schema, State1}.
 
 -spec additional_properties([json_schema_object()]) -> boolean() | json_schema_object().
 additional_properties([]) ->
@@ -1585,16 +1487,9 @@ process_map_fields(
 ) ->
     {json_schema_object(), schema_state()}.
 record_to_schema_internal(TypeInfo, #sp_rec{} = Record, Config, State) ->
-    State1 = State#schema_state{
-        container_depth = State#schema_state.container_depth + 1,
-        inside_container = true
-    },
-    {Schema, State2} = record_fields_to_schema(TypeInfo, Record, Config, State1),
-    State3 = State2#schema_state{
-        container_depth = State#schema_state.container_depth,
-        inside_container = State#schema_state.inside_container
-    },
-    {Schema, State3}.
+    in_container(
+        State, fun(St) -> record_fields_to_schema(TypeInfo, Record, Config, St) end
+    ).
 
 -spec record_fields_to_schema(spectra:type_info(), #sp_rec{}, spectra:sp_config(), schema_state()) ->
     {json_schema_object(), schema_state()}.
