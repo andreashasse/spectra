@@ -670,28 +670,6 @@ do_from_json(_TypeInfo, #sp_literal{} = Type, Value, _Config) ->
         false ->
             {error, [sp_error:type_mismatch(Type, Value)]}
     end;
-do_from_json(
-    TypeInfo,
-    #sp_union{} = Type,
-    Json,
-    #sp_config{float_decoding = allow_integers} = Config
-) ->
-    %% Try all union members strictly first so a whole number matches an integer
-    %% branch before a preceding float branch coerces it.
-    case
-        union(
-            fun do_from_json/4,
-            TypeInfo,
-            Type,
-            Json,
-            Config#sp_config{float_decoding = strict}
-        )
-    of
-        {ok, _} = Result ->
-            Result;
-        {error, _} ->
-            union(fun do_from_json/4, TypeInfo, Type, Json, Config)
-    end;
 do_from_json(TypeInfo, #sp_union{} = Type, Json, Config) ->
     union(fun do_from_json/4, TypeInfo, Type, Json, Config);
 do_from_json(

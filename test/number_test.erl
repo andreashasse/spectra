@@ -141,14 +141,10 @@ float_encode_requires_erlang_float_test() ->
 float_union_decode_test() ->
     ?assertEqual({ok, 1}, spectra:decode(json, ?MODULE, int_or_float, <<"1">>)),
     ?assertEqual({ok, 1.5}, spectra:decode(json, ?MODULE, int_or_float, <<"1.5">>)),
-    ?assertEqual({ok, 1}, spectra:decode(json, ?MODULE, float_or_int, <<"1">>)),
-    ?assertEqual(
-        {ok, 9007199254740993},
-        spectra:decode(json, ?MODULE, float_or_int, <<"9007199254740993">>)
-    ),
+    ?assertEqual({ok, 1.0}, spectra:decode(json, ?MODULE, float_or_int, <<"1">>)),
     ?assertEqual({ok, 1.5}, spectra:decode(json, ?MODULE, float_or_int, <<"1.5">>)),
     ?assertEqual(
-        {ok, #int_box{v = 3}},
+        {ok, #float_box{v = 3.0}},
         spectra:decode(json, ?MODULE, float_rec_or_int_rec, <<"{\"v\":3}">>)
     ),
     ?assertEqual(
@@ -246,7 +242,15 @@ strict_setting_allows_per_call_allow_integers() ->
 
 strict_setting_union_matches_integer_after_float() ->
     ?assertEqual({ok, 1}, spectra:decode(json, ?MODULE, float_or_int, <<"1">>)),
-    ?assertEqual({ok, 1.5}, spectra:decode(json, ?MODULE, float_or_int, <<"1.5">>)).
+    ?assertEqual(
+        {ok, 9007199254740993},
+        spectra:decode(json, ?MODULE, float_or_int, <<"9007199254740993">>)
+    ),
+    ?assertEqual({ok, 1.5}, spectra:decode(json, ?MODULE, float_or_int, <<"1.5">>)),
+    ?assertEqual(
+        {ok, #int_box{v = 3}},
+        spectra:decode(json, ?MODULE, float_rec_or_int_rec, <<"{\"v\":3}">>)
+    ).
 
 invalid_setting_raises_invalid_config() ->
     ?assertError(

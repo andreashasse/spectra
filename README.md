@@ -844,7 +844,9 @@ When a map has both typed fields (e.g., `binary() => integer()`) and exact liter
 
 ### Decoding `float()` from JSON
 
-JSON has no separate integer and float types (e.g. JavaScript `JSON.stringify(1.0)` produces `"1"`), and Spectra's generated JSON Schema for `float()` (`{"type": "number", "format": "float"}`) accepts whole numbers. By default, decoding JSON for `float()` accepts whole-number JSON values and converts them with `float/1` (integers outside IEEE-754 float range still return `type_mismatch`). In unions, all members are tried strictly first and integer-to-float coercion is used only if no member matches strictly, so unions like `float() | integer()` or `#a{v :: float()} | #b{v :: integer()}` still match their integer branch without precision loss. Encoding `float()` always requires an Erlang float.
+JSON has no separate integer and float types (e.g. JavaScript `JSON.stringify(1.0)` produces `"1"`), and Spectra's generated JSON Schema for `float()` (`{"type": "number", "format": "float"}`) accepts whole numbers. By default, decoding JSON for `float()` accepts whole-number JSON values and converts them with `float/1` (integers outside IEEE-754 float range still return `type_mismatch`). Encoding `float()` always requires an Erlang float.
+
+Because union members are tried in declaration order, under `allow_integers` a `float()` branch (or a record/map with `float()` fields) appearing before an integer branch will match whole numbers as floats (converting them with `float/1`, which can lose precision for integers beyond `2^53`). For example, `float() | integer()` decodes `1` as `1.0`, and `#a{v :: float()} | #b{v :: integer()}` decodes `{"v": 3}` as `#a{v = 3.0}`. Put integer branches before float branches, use `number()`, or set `float_decoding` to `strict` if you want whole numbers to match the integer branch.
 
 The `float_decoding` application setting controls this globally:
 
