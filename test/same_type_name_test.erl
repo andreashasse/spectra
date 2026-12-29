@@ -61,12 +61,14 @@ map1_to_json_bad_test() ->
     TypeInfo = spectra_abstract_code:types_in_module(?MODULE),
     #sp_user_type_ref{type_name = result, variables = [OkType]} =
         spectra_type_info:get_type(TypeInfo, map_result, 0),
-    #sp_type_with_variables{type = #sp_union{types = [_UnionType1, UnionType2]}} =
+    #sp_type_with_variables{
+        type = #sp_union{types = [_UnionType1, UnionType2]}, meta = ResultMeta
+    } =
         spectra_type_info:get_type(TypeInfo, result, 1),
     % _UnionType1 is OkType (var), UnionType2 is error literal
     MapType = OkType,
     ErrorLiteral = UnionType2,
-    UnionType = #sp_union{types = [MapType, ErrorLiteral]},
+    UnionType = #sp_union{types = [MapType, ErrorLiteral], meta = ResultMeta},
     ?assertEqual(
         {error, [
             sp_error:no_match(
@@ -106,12 +108,14 @@ map1_from_json_bad_test() ->
     TypeInfo = spectra_abstract_code:types_in_module(?MODULE),
     #sp_user_type_ref{type_name = result, variables = [OkType]} =
         spectra_type_info:get_type(TypeInfo, map_result, 0),
-    #sp_type_with_variables{type = #sp_union{types = [_UnionType1, UnionType2]}} =
+    #sp_type_with_variables{
+        type = #sp_union{types = [_UnionType1, UnionType2]}, meta = ResultMeta
+    } =
         spectra_type_info:get_type(TypeInfo, result, 1),
     % _UnionType1 is OkType (var), UnionType2 is error literal
     MapType = OkType,
     ErrorLiteral = UnionType2,
-    UnionType = #sp_union{types = [MapType, ErrorLiteral]},
+    UnionType = #sp_union{types = [MapType, ErrorLiteral], meta = ResultMeta},
     ?assertEqual(
         {error, [
             sp_error:no_match(

@@ -259,10 +259,8 @@ do_decode(Format, TypeInfo, {type, _, _} = TypeRef, Data, Options, Config) ->
 do_decode(Format, TypeInfo, {record, _} = TypeRef, Data, Options, Config) ->
     SpType = resolve_type_ref(TypeInfo, TypeRef),
     decode_with_codec(Format, TypeInfo, {ok, TypeRef}, SpType, Data, Options, Config);
-do_decode(Format, TypeInfo, SpType, Data, Options, Config) when is_record(TypeInfo, type_info) ->
-    decode_with_codec(Format, TypeInfo, type_ref_from_meta(SpType), SpType, Data, Options, Config);
 do_decode(Format, TypeInfo, SpType, Data, Options, Config) ->
-    decode_with_codec(Format, TypeInfo, error, SpType, Data, Options, Config).
+    decode_with_codec(Format, TypeInfo, type_ref_from_meta(SpType), SpType, Data, Options, Config).
 
 -spec decode_with_codec(
     Format :: atom(),
@@ -452,10 +450,8 @@ do_encode(Format, TypeInfo, {type, _, _} = TypeRef, Data, Options, Config) ->
 do_encode(Format, TypeInfo, {record, _} = TypeRef, Data, Options, Config) ->
     SpType = resolve_type_ref(TypeInfo, TypeRef),
     encode_with_codec(Format, TypeInfo, {ok, TypeRef}, SpType, Data, Options, Config);
-do_encode(Format, TypeInfo, SpType, Data, Options, Config) when is_record(TypeInfo, type_info) ->
-    encode_with_codec(Format, TypeInfo, type_ref_from_meta(SpType), SpType, Data, Options, Config);
 do_encode(Format, TypeInfo, SpType, Data, Options, Config) ->
-    encode_with_codec(Format, TypeInfo, error, SpType, Data, Options, Config).
+    encode_with_codec(Format, TypeInfo, type_ref_from_meta(SpType), SpType, Data, Options, Config).
 
 -spec encode_with_codec(
     Format :: atom(),
