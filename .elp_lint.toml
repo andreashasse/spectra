@@ -51,3 +51,7 @@ enabled = false
 
 [linters.W0093]
 enabled = false
+
+# W0097 suggests is_integer/3 (introduced in OTP 29); spectra supports OTP 27+.
+[linters.W0097]
+enabled = false
