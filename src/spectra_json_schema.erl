@@ -317,20 +317,66 @@ can_be_json_key(TypeInfo, #sp_union{types = Types}, Config) ->
     lists:all(fun(T) -> can_be_json_key(TypeInfo, T, Config) end, Types);
 can_be_json_key(
     TypeInfo,
-    #sp_user_type_ref{type_name = TypeName, variables = TypeArgs, arity = TypeArity},
+    #sp_user_type_ref{type_name = TypeName, variables = TypeArgs, arity = TypeArity} = UserTypeRef,
     Config
 ) ->
-    Type = spectra_type_info:get_type(TypeInfo, TypeName, TypeArity),
-    TypeWithoutVars = spectra_util:apply_args(TypeInfo, Type, TypeArgs),
-    can_be_json_key(TypeInfo, TypeWithoutVars, Config);
+    TypeRef = {type, TypeName, TypeArity},
+    Module = spectra_type_info:get_module(TypeInfo),
+    case
+        spectra_codec:try_codec_schema(
+            json_schema, TypeInfo, Module, TypeRef, UserTypeRef, Config
+        )
+    of
+        continue ->
+            Type = spectra_type_info:get_type(TypeInfo, TypeName, TypeArity),
+            TypeWithoutVars = spectra_util:apply_args(TypeInfo, Type, TypeArgs),
+            can_be_json_key(TypeInfo, TypeWithoutVars, Config);
+        Schema ->
+            is_string_schema(Schema)
+    end;
 can_be_json_key(
-    _TypeInfo, #sp_remote_type{mfargs = {Module, TypeName, Args}, arity = TypeArity}, Config
+    TypeInfo,
+    #sp_remote_type{mfargs = {Module, TypeName, Args}, arity = TypeArity} = RemoteRef,
+    Config
 ) ->
-    RemoteTypeInfo = spectra_module_types:get(Module, Config),
-    Type = spectra_type_info:get_type(RemoteTypeInfo, TypeName, TypeArity),
-    TypeWithoutVars = spectra_util:apply_args(RemoteTypeInfo, Type, Args),
-    can_be_json_key(RemoteTypeInfo, TypeWithoutVars, Config);
+    TypeRef = {type, TypeName, TypeArity},
+    case
+        spectra_codec:try_codec_schema(json_schema, TypeInfo, Module, TypeRef, RemoteRef, Config)
+    of
+        continue ->
+            RemoteTypeInfo = spectra_module_types:get(Module, Config),
+            Type = spectra_type_info:get_type(RemoteTypeInfo, TypeName, TypeArity),
+            TypeWithoutVars = spectra_util:apply_args(RemoteTypeInfo, Type, Args),
+            can_be_json_key(RemoteTypeInfo, TypeWithoutVars, Config);
+        Schema ->
+            is_string_schema(Schema)
+    end;
+can_be_json_key(TypeInfo, #sp_rec_ref{record_name = RecordName} = RecordRef, Config) ->
+    TypeRef = {record, RecordName},
+    Module = spectra_type_info:get_module(TypeInfo),
+    case
+        spectra_codec:try_codec_schema(json_schema, TypeInfo, Module, TypeRef, RecordRef, Config)
+    of
+        continue ->
+            false;
+        Schema ->
+            is_string_schema(Schema)
+    end;
 can_be_json_key(_TypeInfo, _Type, _Config) ->
+    false.
+
+-spec is_string_schema(json_schema_object()) -> boolean().
+is_string_schema(#{type := <<"string">>, enum := Values}) ->
+    Values =/= [] andalso lists:all(fun is_binary/1, Values);
+is_string_schema(#{type := <<"string">>}) ->
+    true;
+is_string_schema(#{type := _}) ->
+    false;
+is_string_schema(#{enum := Values}) ->
+    Values =/= [] andalso lists:all(fun is_binary/1, Values);
+is_string_schema(#{anyOf := Schemas}) ->
+    Schemas =/= [] andalso lists:all(fun is_string_schema/1, Schemas);
+is_string_schema(_) ->
     false.
 
 %% Add JSON Schema version to the schema
@@ -547,30 +593,16 @@ generate_anyof_schema(TypeInfo, Types, Config) ->
     any_of_schemas(lists:map(fun(T) -> to_schema_for_sp_type(TypeInfo, T, Config) end, Types)).
 
 try_generate_enum_schema(Types, TypeInfo, Config) ->
-    %% First, expand all types to their base forms (resolving references)
-    ExpandResults = lists:map(fun(T) -> expand_to_literals(T, TypeInfo, Config) end, Types),
-    %% Check if all types could be expanded to literals
     case
-        lists:all(
-            fun
-                ({ok, _}) -> true;
-                (_) -> false
-            end,
-            ExpandResults
+        spectra_util:map_until_error(
+            fun(T) -> expand_to_literals(T, TypeInfo, Config) end,
+            Types
         )
     of
-        false ->
+        {error, not_all_literals} ->
             not_all_literals;
-        true ->
-            %% Flatten all the literal lists
-            ExpandedTypes = lists:flatmap(
-                fun
-                    ({ok, Lits}) -> Lits;
-                    (_) -> []
-                end,
-                ExpandResults
-            ),
-            %% Now try to extract literal values from all expanded types
+        {ok, LiteralLists} ->
+            ExpandedTypes = lists:append(LiteralLists),
             Enums = spectra_util:map_until_error(
                 fun extract_literal_value/1,
                 ExpandedTypes
@@ -591,52 +623,60 @@ try_generate_enum_schema(Types, TypeInfo, Config) ->
 
 %% Expand a type to a list of literal types, resolving references and unions
 -spec expand_to_literals(
-    spectra:sp_type(), spectra:type_info() | undefined, spectra:sp_config()
+    spectra:sp_type(), spectra:type_info(), spectra:sp_config()
 ) ->
     {ok, [spectra:sp_type()]} | {error, not_all_literals}.
 expand_to_literals(#sp_literal{} = Literal, _TypeInfo, _Config) ->
     {ok, [Literal]};
 %% Resolve remote types
 expand_to_literals(
-    #sp_remote_type{mfargs = {Module, TypeName, Args}, arity = TypeArity}, _TypeInfo, Config
-) ->
-    RemoteTypeInfo = spectra_module_types:get(Module, Config),
-    Type = spectra_type_info:get_type(RemoteTypeInfo, TypeName, TypeArity),
-    TypeWithoutVars = spectra_util:apply_args(RemoteTypeInfo, Type, Args),
-    expand_to_literals(TypeWithoutVars, RemoteTypeInfo, Config);
-%% Resolve user type references
-expand_to_literals(
-    #sp_user_type_ref{type_name = TypeName, variables = TypeArgs, arity = TypeArity},
+    #sp_remote_type{mfargs = {Module, TypeName, Args}, arity = TypeArity} = RemoteRef,
     TypeInfo,
     Config
-) when
-    TypeInfo =/= undefined
-->
-    Type = spectra_type_info:get_type(TypeInfo, TypeName, TypeArity),
-    TypeWithoutVars = spectra_util:apply_args(TypeInfo, Type, TypeArgs),
-    expand_to_literals(TypeWithoutVars, TypeInfo, Config);
-%% Flatten unions - all members must expand to literals
-expand_to_literals(#sp_union{types = UnionTypes}, TypeInfo, Config) ->
-    Results = lists:map(fun(T) -> expand_to_literals(T, TypeInfo, Config) end, UnionTypes),
+) ->
+    TypeRef = {type, TypeName, TypeArity},
     case
-        lists:all(
-            fun
-                ({ok, _}) -> true;
-                (_) -> false
-            end,
-            Results
+        spectra_codec:try_codec_schema(json_schema, TypeInfo, Module, TypeRef, RemoteRef, Config)
+    of
+        continue ->
+            RemoteTypeInfo = spectra_module_types:get(Module, Config),
+            Type = spectra_type_info:get_type(RemoteTypeInfo, TypeName, TypeArity),
+            TypeWithoutVars = spectra_util:apply_args(RemoteTypeInfo, Type, Args),
+            expand_to_literals(TypeWithoutVars, RemoteTypeInfo, Config);
+        _Schema ->
+            {error, not_all_literals}
+    end;
+%% Resolve user type references
+expand_to_literals(
+    #sp_user_type_ref{type_name = TypeName, variables = TypeArgs, arity = TypeArity} = UserTypeRef,
+    TypeInfo,
+    Config
+) ->
+    TypeRef = {type, TypeName, TypeArity},
+    Module = spectra_type_info:get_module(TypeInfo),
+    case
+        spectra_codec:try_codec_schema(
+            json_schema, TypeInfo, Module, TypeRef, UserTypeRef, Config
         )
     of
-        true ->
-            AllLiterals = lists:flatmap(
-                fun
-                    ({ok, Lits}) -> Lits;
-                    (_) -> []
-                end,
-                Results
-            ),
-            {ok, AllLiterals};
-        false ->
+        continue ->
+            Type = spectra_type_info:get_type(TypeInfo, TypeName, TypeArity),
+            TypeWithoutVars = spectra_util:apply_args(TypeInfo, Type, TypeArgs),
+            expand_to_literals(TypeWithoutVars, TypeInfo, Config);
+        _Schema ->
+            {error, not_all_literals}
+    end;
+%% Flatten unions - all members must expand to literals
+expand_to_literals(#sp_union{types = UnionTypes}, TypeInfo, Config) ->
+    case
+        spectra_util:map_until_error(
+            fun(T) -> expand_to_literals(T, TypeInfo, Config) end,
+            UnionTypes
+        )
+    of
+        {ok, LiteralLists} ->
+            {ok, lists:append(LiteralLists)};
+        {error, not_all_literals} ->
             {error, not_all_literals}
     end;
 %% Anything else cannot be expanded to literals
