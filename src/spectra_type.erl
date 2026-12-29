@@ -12,6 +12,7 @@ detection, and normalisation of `-spectra()` doc annotations.
 
 -export([
     can_be_missing/2,
+    is_missing_value/3,
     get_meta/1,
     set_meta/2,
     update_meta/2,
@@ -79,6 +80,33 @@ union_missing_value(TypeInfo, [Type | Rest], Acc) ->
         {true, _} = Missing ->
             union_missing_value(TypeInfo, Rest, Missing)
     end.
+
+-doc """
+Checks whether `Value` is a missing sentinel (`nil` or `undefined`) allowed by `Type`.
+
+Unlike `can_be_missing/2`, which picks one sentinel for decoding absent
+fields, this returns `true` for any missing literal present in `Type` so
+encoding handles types like `integer() | undefined | nil` consistently.
+""".
+-spec is_missing_value(
+    TypeInfo :: spectra:type_info(), Type :: spectra:sp_type(), Value :: dynamic()
+) -> boolean().
+is_missing_value(TypeInfo, Type, Value) when Value =:= nil orelse Value =:= undefined ->
+    case Type of
+        #sp_type_with_variables{type = Type2} ->
+            is_missing_value(TypeInfo, Type2, Value);
+        #sp_union{types = Types} ->
+            lists:any(fun(T) -> is_missing_value(TypeInfo, T, Value) end, Types);
+        #sp_literal{value = Value} ->
+            true;
+        #sp_user_type_ref{type_name = TypeName, arity = TypeArity} ->
+            RefType = spectra_type_info:get_type(TypeInfo, TypeName, TypeArity),
+            is_missing_value(TypeInfo, RefType, Value);
+        _ ->
+            false
+    end;
+is_missing_value(_TypeInfo, _Type, _Value) ->
+    false.
 
 -doc "Extracts the meta map from any `sp_type()` record.".
 -spec get_meta(spectra:sp_type()) -> spectra:sp_type_meta().

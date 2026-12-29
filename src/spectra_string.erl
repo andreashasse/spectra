@@ -33,7 +33,7 @@ and converts it to the corresponding Erlang value.
 -spec from_string(
     TypeInfo :: spectra:type_info(),
     Type :: spectra:sp_type(),
-    String :: list(),
+    String :: dynamic(),
     Config :: spectra:sp_config()
 ) ->
     {ok, dynamic()} | {error, [spectra:error()]}.
@@ -246,7 +246,7 @@ to_string(_TypeInfo, Type, Data, _Config) ->
 %% INTERNAL
 -spec convert_string_to_type(
     Type :: spectra:simple_types(),
-    String :: string()
+    String :: dynamic()
 ) ->
     {ok, dynamic()} | {error, [spectra:error()]}.
 convert_string_to_type(Type, String) when is_atom(Type), is_list(String) ->

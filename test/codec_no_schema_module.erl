@@ -6,8 +6,9 @@
 -include("../include/spectra.hrl").
 
 -opaque point() :: {float(), float()}.
+-type level() :: low | high.
 
--export_type([point/0]).
+-export_type([point/0, level/0]).
 -export([encode/6, decode/6]).
 
 -spec encode(

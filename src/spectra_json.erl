@@ -183,7 +183,7 @@ to_json(_TypeInfo, #sp_function{} = Type, _Data, _Config) ->
 to_json(_TypeInfo, Type, OtherValue, _Config) ->
     {error, [sp_error:type_mismatch(Type, OtherValue)]}.
 
--spec prim_type_to_json(Type :: spectra:sp_type(), Value :: dynamic()) ->
+-spec prim_type_to_json(Type :: #sp_simple_type{}, Value :: dynamic()) ->
     {ok, json:encode_value()} | {error, [spectra:error()]}.
 prim_type_to_json(#sp_simple_type{type = Type} = T, Value) ->
     case check_type_to_json(Type, Value) of
@@ -197,8 +197,8 @@ prim_type_to_json(#sp_simple_type{type = Type} = T, Value) ->
             check_string_params(T, Params, NewValue);
         {true, NewValue} ->
             {ok, NewValue};
-        {error, Reason} ->
-            {error, Reason};
+        {error, Ctx} ->
+            {error, [sp_error:type_mismatch(T, Value, Ctx)]};
         false ->
             {error, [sp_error:type_mismatch(T, Value)]}
     end.
@@ -334,17 +334,16 @@ map_literal_field_to_json({TypeInfo, Data, Config}, Type, {FieldsAcc, ConsumedKe
         binary_name = BinaryFieldName,
         val_type = FieldType
     } = Type,
-    Missing = spectra_type:can_be_missing(TypeInfo, FieldType),
     case Data of
         #{FieldName := FieldData} ->
-            case {FieldData, Missing} of
-                {MissingValue, {true, MissingValue}} ->
+            case spectra_type:is_missing_value(TypeInfo, FieldType, FieldData) of
+                true ->
                     {ok,
                         {
                             add_missing_field(BinaryFieldName, FieldsAcc, Config),
                             [FieldName | ConsumedKeys]
                         }};
-                _ ->
+                false ->
                     case to_json(TypeInfo, FieldType, FieldData, Config) of
                         {ok, FieldJson} ->
                             {ok,
@@ -357,6 +356,7 @@ map_literal_field_to_json({TypeInfo, Data, Config}, Type, {FieldsAcc, ConsumedKe
                     end
             end;
         #{} ->
+            Missing = spectra_type:can_be_missing(TypeInfo, FieldType),
             case {Kind, Missing} of
                 {assoc, _} ->
                     {ok, {FieldsAcc, ConsumedKeys}};
@@ -421,10 +421,10 @@ map_typed_field_to_json_list(TypeInfo, KeyType, ValueType, DataList, Config) ->
     Fun = fun({Key, Value}, {FieldsAcc, RemainingAcc}) ->
         case to_json(TypeInfo, KeyType, Key, Config) of
             {ok, KeyJson} ->
-                case {Value, spectra_type:can_be_missing(TypeInfo, ValueType)} of
-                    {MissingValue, {true, MissingValue}} ->
+                case spectra_type:is_missing_value(TypeInfo, ValueType, Value) of
+                    true ->
                         {ok, {add_missing_field(KeyJson, FieldsAcc, Config), RemainingAcc}};
-                    _ ->
+                    false ->
                         case to_json(TypeInfo, ValueType, Value, Config) of
                             {ok, ValueJson} ->
                                 {ok, {
@@ -528,10 +528,10 @@ do_record_to_json(TypeInfo, RecFieldTypesWithData, Config) ->
         },
         FieldsAcc
     ) ->
-        case {RecordFieldData, spectra_type:can_be_missing(TypeInfo, FieldType)} of
-            {MissingValue, {true, MissingValue}} ->
+        case spectra_type:is_missing_value(TypeInfo, FieldType, RecordFieldData) of
+            true ->
                 {ok, add_missing_field(BinaryFieldName, FieldsAcc, Config)};
-            _ ->
+            false ->
                 case to_json(TypeInfo, FieldType, RecordFieldData, Config) of
                     {ok, FieldJson} ->
                         {ok, [{BinaryFieldName, FieldJson} | FieldsAcc]};
@@ -670,27 +670,20 @@ do_from_json(_TypeInfo, #sp_simple_type{type = NotSupported} = T, _Value, _Confi
         NotSupported =:= none
 ->
     erlang:error({type_not_supported, T});
-do_from_json(_TypeInfo, #sp_simple_type{type = PrimaryType} = Type, Json, _Config) when
-    PrimaryType =:= binary orelse
-        PrimaryType =:= nonempty_binary orelse
-        PrimaryType =:= string orelse
-        PrimaryType =:= nonempty_string
-->
-    case check_type_from_json(PrimaryType, Json) of
-        {true, NewValue} ->
-            Params = spectra_type:parameters(Type),
-            check_string_params(Type, Params, NewValue);
-        {error, Reason} ->
-            {error, Reason};
-        false ->
-            {error, [sp_error:type_mismatch(Type, Json)]}
-    end;
 do_from_json(_TypeInfo, #sp_simple_type{type = PrimaryType} = Type, Json, _Config) ->
     case check_type_from_json(PrimaryType, Json) of
+        {true, NewValue} when
+            PrimaryType =:= binary orelse
+                PrimaryType =:= nonempty_binary orelse
+                PrimaryType =:= string orelse
+                PrimaryType =:= nonempty_string
+        ->
+            Params = spectra_type:parameters(Type),
+            check_string_params(Type, Params, NewValue);
         {true, NewValue} ->
             {ok, NewValue};
-        {error, Reason} ->
-            {error, Reason};
+        {error, Ctx} ->
+            {error, [sp_error:type_mismatch(Type, Json, Ctx)]};
         false ->
             {error, [sp_error:type_mismatch(Type, Json)]}
     end;
@@ -803,22 +796,19 @@ list_from_json(TypeInfo, Type, Data, ListType, Config) when is_list(Data) ->
 list_from_json(_TypeInfo, _ListType, Data, Type, _Config) ->
     {error, [sp_error:type_mismatch(Type, Data)]}.
 
-string_from_json(Type, Json) ->
+-spec string_from_json(binary()) -> {true, string()} | {error, #{message := binary()}}.
+string_from_json(Json) ->
     case unicode:characters_to_list(Json) of
         StringValue when is_list(StringValue) ->
             {true, StringValue};
         _Other ->
-            {error, [
-                sp_error:type_mismatch(#sp_simple_type{type = Type}, Json, #{
-                    message => <<"unicode conversion failed">>
-                })
-            ]}
+            {error, #{message => <<"unicode conversion failed">>}}
     end.
 
 check_type_from_json(string, Json) when is_binary(Json) ->
-    string_from_json(string, Json);
+    string_from_json(Json);
 check_type_from_json(nonempty_string, Json) when is_binary(Json), byte_size(Json) > 0 ->
-    string_from_json(nonempty_string, Json);
+    string_from_json(Json);
 check_type_from_json(iodata, Json) when is_binary(Json) ->
     {true, Json};
 check_type_from_json(iolist, Json) when is_binary(Json) ->
@@ -842,9 +832,9 @@ check_type_to_json(iodata, Json) when is_list(Json) ->
 check_type_to_json(iolist, Json) when is_list(Json) ->
     iolist_to_json(Json);
 check_type_to_json(nonempty_string, Json) when is_list(Json), Json =/= [] ->
-    do_string_to_json(nonempty_string, Json);
+    do_string_to_json(Json);
 check_type_to_json(string, Json) when is_list(Json) ->
-    do_string_to_json(string, Json);
+    do_string_to_json(Json);
 check_type_to_json(Type, Json) ->
     check_type(Type, Json).
 
@@ -874,9 +864,9 @@ check_type(pos_integer, Json) when is_integer(Json) andalso Json > 0 ->
 check_type(neg_integer, Json) when is_integer(Json) andalso Json < 0 ->
     {true, Json};
 check_type(binary, Json) when is_binary(Json) ->
-    {true, Json};
+    validate_utf8_binary(Json);
 check_type(nonempty_binary, Json) when is_binary(Json), byte_size(Json) > 0 ->
-    {true, Json};
+    validate_utf8_binary(Json);
 check_type(atom, Json) when is_atom(Json) ->
     {true, Json};
 check_type(term, Json) ->
@@ -886,19 +876,27 @@ check_type(map, Json) when is_map(Json) ->
 check_type(_Type, _Json) ->
     false.
 
-do_string_to_json(Type, Json) ->
+-spec validate_utf8_binary(binary()) -> {true, binary()} | {error, #{message := binary()}}.
+validate_utf8_binary(Bin) ->
+    case unicode:characters_to_binary(Bin, utf8) of
+        ValidBin when is_binary(ValidBin) ->
+            {true, ValidBin};
+        {error, _, _} ->
+            {error, #{message => <<"invalid utf8">>}};
+        {incomplete, _, _} ->
+            {error, #{message => <<"incomplete utf8">>}}
+    end.
+
+-spec do_string_to_json(list()) -> {true, binary()} | {error, #{message := binary()}} | false.
+do_string_to_json(Json) ->
     try unicode:characters_to_binary(Json) of
         {Err, _, _} when Err =:= error orelse Err =:= incomplete ->
-            {error, [
-                sp_error:type_mismatch(#sp_simple_type{type = Type}, Json, #{
-                    message => <<"non printable">>
-                })
-            ]};
+            {error, #{message => <<"non printable">>}};
         Bin when is_binary(Bin) ->
             {true, Bin}
     catch
         error:badarg ->
-            {error, [sp_error:type_mismatch(#sp_simple_type{type = Type}, Json)]}
+            false
     end.
 
 -spec check_string_params(
@@ -912,14 +910,22 @@ check_string_params(Type, Params, Value) when is_map(Params) ->
     spectra_util:fold_until_error(
         fun
             ({min_length, MinLen}, V) when is_integer(MinLen), MinLen >= 0 ->
-                case string:length(V) >= MinLen of
-                    true -> {ok, V};
-                    false -> {error, [sp_error:type_mismatch(Type, V, #{min_length => MinLen})]}
+                case codepoint_length(V) of
+                    {ok, Len} when Len >= MinLen ->
+                        {ok, V};
+                    {ok, _Len} ->
+                        {error, [sp_error:type_mismatch(Type, V, #{min_length => MinLen})]};
+                    error ->
+                        {error, [sp_error:type_mismatch(Type, V, #{message => <<"invalid utf8">>})]}
                 end;
             ({max_length, MaxLen}, V) when is_integer(MaxLen), MaxLen >= 0 ->
-                case string:length(V) =< MaxLen of
-                    true -> {ok, V};
-                    false -> {error, [sp_error:type_mismatch(Type, V, #{max_length => MaxLen})]}
+                case codepoint_length(V) of
+                    {ok, Len} when Len =< MaxLen ->
+                        {ok, V};
+                    {ok, _Len} ->
+                        {error, [sp_error:type_mismatch(Type, V, #{max_length => MaxLen})]};
+                    error ->
+                        {error, [sp_error:type_mismatch(Type, V, #{message => <<"invalid utf8">>})]}
                 end;
             ({pattern, Pat}, V) when is_binary(Pat) ->
                 case to_binary_for_pattern(Type, Pat, V) of
@@ -951,6 +957,20 @@ check_string_params(Type, Params, Value) when is_map(Params) ->
     );
 check_string_params(_Type, Params, _Value) when not is_map(Params) ->
     erlang:error({invalid_string_constraints, Params}).
+
+-spec codepoint_length(binary() | string()) -> {ok, non_neg_integer()} | error.
+codepoint_length(Bin) when is_binary(Bin) ->
+    count_utf8_codepoints(Bin, 0);
+codepoint_length(Str) when is_list(Str) ->
+    {ok, length(Str)}.
+
+-spec count_utf8_codepoints(binary(), non_neg_integer()) -> {ok, non_neg_integer()} | error.
+count_utf8_codepoints(<<>>, Acc) ->
+    {ok, Acc};
+count_utf8_codepoints(<<_/utf8, Rest/binary>>, Acc) ->
+    count_utf8_codepoints(Rest, Acc + 1);
+count_utf8_codepoints(_Invalid, _Acc) ->
+    error.
 
 -spec to_binary_for_pattern(
     Type :: #sp_simple_type{},

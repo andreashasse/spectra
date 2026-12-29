@@ -1,6 +1,7 @@
 -module(custom_codec_test).
 
 -include_lib("eunit/include/eunit.hrl").
+-include("../include/spectra.hrl").
 
 %% Copied from codec_animal_codec to avoid a shared header file.
 -record(cat, {name :: binary(), indoor :: boolean()}).
@@ -643,6 +644,35 @@ setup_no_debug_info_modules() ->
             {attribute, 1, module, no_debug_caller_mod},
             {attribute, 2, type,
                 {wrapped, {remote_type, 2, [{atom, 2, no_debug_target_mod}, {atom, 2, token}, []]},
+                    []}},
+            {attribute, 3, type,
+                {union_with_token,
+                    {type, 3, union, [
+                        {atom, 3, active},
+                        {remote_type, 3, [{atom, 3, no_debug_target_mod}, {atom, 3, token}, []]}
+                    ]},
+                    []}},
+            {attribute, 4, type,
+                {token_key_map,
+                    {type, 4, map, [
+                        {type, 4, map_field_assoc, [
+                            {remote_type, 4, [
+                                {atom, 4, no_debug_target_mod}, {atom, 4, token}, []
+                            ]},
+                            {type, 4, integer, []}
+                        ]}
+                    ]},
+                    []}},
+            {attribute, 5, type,
+                {level_key_map,
+                    {type, 5, map, [
+                        {type, 5, map_field_assoc, [
+                            {remote_type, 5, [
+                                {atom, 5, no_debug_target_mod}, {atom, 5, level}, []
+                            ]},
+                            {type, 5, integer, []}
+                        ]}
+                    ]},
                     []}}
         ],
         [debug_info]
@@ -759,3 +789,608 @@ waypoint_schema_test() ->
     %% status must NOT have an enum — it is a free binary(), not a literal union
     #{<<"properties">> := #{<<"status">> := StatusSchema}} = Schema,
     ?assertNot(maps:is_key(<<"enum">>, StatusSchema)).
+
+top_level_codec_json_encode_decode_test() ->
+    {ok, Encoded} = spectra:encode(json, codec_geo_module, {type, point, 0}, {1.0, 2.0}),
+    ?assertEqual([1.0, 2.0], json:decode(iolist_to_binary(Encoded))),
+    {ok, EncodedFalse} = spectra:encode(
+        json, codec_geo_module, {type, point, 0}, {1.0, 2.0}, [{pre_encoded, false}]
+    ),
+    ?assertEqual([1.0, 2.0], json:decode(iolist_to_binary(EncodedFalse))),
+    ?assertEqual(
+        {ok, {1.0, 2.0}},
+        spectra:decode(json, codec_geo_module, {type, point, 0}, <<"[1.0, 2.0]">>)
+    ),
+    ?assertEqual(
+        {ok, {1.0, 2.0}},
+        spectra:decode(
+            json, codec_geo_module, {type, point, 0}, <<"[1.0, 2.0]">>, [{pre_decoded, false}]
+        )
+    ).
+
+top_level_codec_json_error_paths_test() ->
+    ?assertMatch(
+        {error, [#sp_error{location = [], type = decode_error}]},
+        spectra:decode(json, codec_geo_module, {type, point, 0}, <<"{bad">>)
+    ),
+    ?assertMatch(
+        {error, [
+            #sp_error{
+                location = [],
+                type = decode_error,
+                ctx = #{
+                    value := [1.0, 2.0],
+                    message := <<"expected binary when pre_decoded option is not set">>
+                }
+            }
+        ]},
+        spectra:decode(json, codec_geo_module, {type, point, 0}, [1.0, 2.0])
+    ),
+    ?assertMatch(
+        {error, [#sp_error{type = type_mismatch}]},
+        spectra:encode(json, codec_geo_module, {type, point, 0}, not_a_tuple)
+    ).
+
+top_level_binary_codec_json_test() ->
+    application:set_env(
+        spectra,
+        codecs,
+        #{{codec_appenv_type_module, {type, token, 0}} => codec_appenv_type_codec}
+    ),
+    try
+        {ok, Encoded} = spectra:encode(
+            json, codec_appenv_type_module, {type, token, 0}, {token, <<"abc123">>}
+        ),
+        ?assertEqual(<<"\"abc123\"">>, iolist_to_binary(Encoded)),
+        ?assertEqual(
+            {ok, {token, <<"abc123">>}},
+            spectra:decode(
+                json, codec_appenv_type_module, {type, token, 0}, <<"\"abc123\"">>
+            )
+        ),
+        ?assertMatch(
+            {error, [#sp_error{location = [], type = decode_error}]},
+            spectra:decode(
+                json, codec_appenv_type_module, {type, token, 0}, <<"abc123">>
+            )
+        )
+    after
+        application:unset_env(spectra, codecs)
+    end.
+
+top_level_record_codec_json_test() ->
+    application:set_env(
+        spectra,
+        codecs,
+        #{{codec_appenv_rec_module, {record, point2d}} => codec_appenv_rec_codec}
+    ),
+    try
+        {ok, Encoded} = spectra:encode(
+            json, codec_appenv_rec_module, {record, point2d}, #{x => 1.5, y => 2.5}
+        ),
+        JsonBin = iolist_to_binary(Encoded),
+        ?assertEqual([1.5, 2.5], json:decode(JsonBin)),
+        ?assertEqual(
+            {ok, #{x => 1.5, y => 2.5}},
+            spectra:decode(json, codec_appenv_rec_module, {record, point2d}, JsonBin)
+        )
+    after
+        application:unset_env(spectra, codecs)
+    end.
+
+top_level_animal_ref_forms_json_test() ->
+    TypeInfo = spectra_test_util:get_module_types(codec_animal_codec),
+    AnimalSpType = spectra_type_info:get_type(TypeInfo, animal, 0),
+    Cat = #cat{name = <<"Whiskers">>, indoor = true},
+    Expected = #{<<"type">> => <<"cat">>, <<"name">> => <<"Whiskers">>, <<"indoor">> => true},
+
+    {ok, EncAtom} = spectra:encode(json, codec_animal_codec, animal, Cat),
+    {ok, EncTuple} = spectra:encode(json, codec_animal_codec, {type, animal, 0}, Cat),
+    {ok, EncSpType} = spectra:encode(json, TypeInfo, AnimalSpType, Cat),
+    JsonBin = iolist_to_binary(EncAtom),
+    ?assertEqual(Expected, json:decode(JsonBin)),
+    ?assertEqual(Expected, json:decode(iolist_to_binary(EncTuple))),
+    ?assertEqual(Expected, json:decode(iolist_to_binary(EncSpType))),
+
+    ?assertEqual({ok, Cat}, spectra:decode(json, codec_animal_codec, animal, JsonBin)),
+    ?assertEqual({ok, Cat}, spectra:decode(json, codec_animal_codec, {type, animal, 0}, JsonBin)),
+    ?assertEqual({ok, Cat}, spectra:decode(json, TypeInfo, AnimalSpType, JsonBin)).
+
+top_level_codec_continue_json_roundtrip_test() ->
+    Cat = #cat{name = <<"Luna">>, indoor = false},
+    {ok, CatEncoded} = spectra:encode(json, codec_animal_codec, {record, cat}, Cat),
+    CatJsonBin = iolist_to_binary(CatEncoded),
+    ?assertEqual(
+        #{<<"name">> => <<"Luna">>, <<"indoor">> => false},
+        json:decode(CatJsonBin)
+    ),
+    ?assertEqual(
+        {ok, Cat},
+        spectra:decode(json, codec_animal_codec, {record, cat}, CatJsonBin)
+    ),
+
+    {ok, NameEncoded} = spectra:encode(json, codec_string_continue_module, name, <<"hello">>),
+    ?assertEqual(<<"\"hello\"">>, iolist_to_binary(NameEncoded)),
+    ?assertEqual(
+        {ok, <<"hello">>},
+        spectra:decode(json, codec_string_continue_module, name, <<"\"hello\"">>)
+    ).
+
+top_level_codec_non_json_string_test() ->
+    application:set_env(
+        spectra,
+        codecs,
+        #{{codec_string_token_module, {type, token, 0}} => codec_string_token_codec}
+    ),
+    try
+        ?assertEqual(
+            {ok, "abc"},
+            spectra:encode(string, codec_string_token_module, token, {token, <<"abc">>})
+        ),
+        ?assertEqual(
+            {ok, {token, <<"abc">>}},
+            spectra:decode(string, codec_string_token_module, token, "abc")
+        )
+    after
+        application:unset_env(spectra, codecs)
+    end.
+
+no_debug_info_remote_union_schema_test() ->
+    {TargetBeam, CallerBeam} = setup_no_debug_info_modules(),
+    application:set_env(
+        spectra,
+        codecs,
+        #{{no_debug_target_mod, {type, token, 0}} => codec_token_schema_codec}
+    ),
+    try
+        Schema = spectra:schema(
+            json_schema, no_debug_caller_mod, {type, union_with_token, 0}, [pre_encoded]
+        ),
+        ?assertMatch(
+            #{anyOf := [#{enum := [<<"active">>]}, #{type := <<"string">>}]},
+            Schema
+        )
+    after
+        application:unset_env(spectra, codecs),
+        cleanup_no_debug_info_modules(TargetBeam, CallerBeam)
+    end.
+
+no_debug_info_remote_union_no_schema_callback_test() ->
+    {TargetBeam, CallerBeam} = setup_no_debug_info_modules(),
+    application:set_env(
+        spectra,
+        codecs,
+        #{{no_debug_target_mod, {type, token, 0}} => codec_appenv_type_codec}
+    ),
+    try
+        ?assertError(
+            {schema_not_implemented, codec_appenv_type_codec, {type, token, 0}},
+            spectra:schema(
+                json_schema, no_debug_caller_mod, {type, union_with_token, 0}, [pre_encoded]
+            )
+        )
+    after
+        application:unset_env(spectra, codecs),
+        cleanup_no_debug_info_modules(TargetBeam, CallerBeam)
+    end.
+
+no_debug_info_remote_map_key_schema_test() ->
+    {TargetBeam, CallerBeam} = setup_no_debug_info_modules(),
+    application:set_env(
+        spectra,
+        codecs,
+        #{{no_debug_target_mod, {type, token, 0}} => codec_token_schema_codec}
+    ),
+    try
+        Schema = spectra:schema(
+            json_schema, no_debug_caller_mod, {type, token_key_map, 0}, [pre_encoded]
+        ),
+        ?assertMatch(
+            #{type := <<"object">>, additionalProperties := #{type := <<"integer">>}},
+            Schema
+        )
+    after
+        application:unset_env(spectra, codecs),
+        cleanup_no_debug_info_modules(TargetBeam, CallerBeam)
+    end.
+
+no_debug_info_remote_map_key_non_string_codec_test() ->
+    {TargetBeam, CallerBeam} = setup_no_debug_info_modules(),
+    application:set_env(
+        spectra,
+        codecs,
+        #{{no_debug_target_mod, {type, level, 0}} => codec_literal_union_module}
+    ),
+    try
+        ?assertError(
+            {type_not_supported, _},
+            spectra:schema(
+                json_schema, no_debug_caller_mod, {type, level_key_map, 0}, [pre_encoded]
+            )
+        )
+    after
+        application:unset_env(spectra, codecs),
+        cleanup_no_debug_info_modules(TargetBeam, CallerBeam)
+    end.
+
+no_debug_info_remote_map_key_no_schema_callback_test() ->
+    {TargetBeam, CallerBeam} = setup_no_debug_info_modules(),
+    application:set_env(
+        spectra,
+        codecs,
+        #{{no_debug_target_mod, {type, token, 0}} => codec_appenv_type_codec}
+    ),
+    try
+        ?assertError(
+            {schema_not_implemented, codec_appenv_type_codec, {type, token, 0}},
+            spectra:schema(
+                json_schema, no_debug_caller_mod, {type, token_key_map, 0}, [pre_encoded]
+            )
+        )
+    after
+        application:unset_env(spectra, codecs),
+        cleanup_no_debug_info_modules(TargetBeam, CallerBeam)
+    end.
+
+local_codec_literal_union_schema_test() ->
+    Schema = spectra:schema(
+        json_schema, codec_literal_union_module, {type, level_or_status, 0}, [pre_encoded]
+    ),
+    ?assertMatch(
+        #{anyOf := [#{enum := [<<"active">>]}, #{type := <<"integer">>, enum := [1, 2]}]},
+        Schema
+    ),
+    ?assertEqual(
+        {ok, <<"active">>},
+        spectra:encode(
+            json, codec_literal_union_module, {type, level_or_status, 0}, active, [pre_encoded]
+        )
+    ),
+    ?assertEqual(
+        {ok, active},
+        spectra:decode(
+            json, codec_literal_union_module, {type, level_or_status, 0}, <<"active">>, [
+                pre_decoded
+            ]
+        )
+    ),
+    ?assertEqual(
+        {ok, 1},
+        spectra:encode(
+            json, codec_literal_union_module, {type, level_or_status, 0}, low, [pre_encoded]
+        )
+    ),
+    ?assertEqual(
+        {ok, low},
+        spectra:decode(
+            json, codec_literal_union_module, {type, level_or_status, 0}, 1, [pre_decoded]
+        )
+    ).
+
+remote_codec_literal_union_schema_test() ->
+    Schema = spectra:schema(
+        json_schema, codec_literal_union_consumer, {type, remote_level_or_status, 0}, [pre_encoded]
+    ),
+    ?assertMatch(
+        #{anyOf := [#{enum := [<<"active">>]}, #{type := <<"integer">>, enum := [1, 2]}]},
+        Schema
+    ).
+
+app_env_local_codec_literal_union_schema_test() ->
+    application:set_env(
+        spectra,
+        codecs,
+        #{{codec_literal_union_consumer, {type, level, 0}} => codec_literal_union_module}
+    ),
+    try
+        Schema = spectra:schema(
+            json_schema,
+            codec_literal_union_consumer,
+            {type, local_level_or_status, 0},
+            [pre_encoded]
+        ),
+        ?assertMatch(
+            #{anyOf := [#{enum := [<<"active">>]}, #{type := <<"integer">>, enum := [1, 2]}]},
+            Schema
+        )
+    after
+        application:unset_env(spectra, codecs)
+    end.
+
+continue_codec_local_literal_union_schema_test() ->
+    Schema = spectra:schema(
+        json_schema, codec_literal_union_module, {type, extended_tag, 0}, [pre_encoded]
+    ),
+    ?assertNot(maps:is_key(anyOf, Schema)),
+    ?assertMatch(#{type := <<"string">>, enum := _}, Schema),
+    #{enum := EnumValues} = Schema,
+    ?assertEqual([<<"alpha">>, <<"beta">>, <<"gamma">>], lists:sort(EnumValues)).
+
+continue_codec_remote_literal_union_schema_test() ->
+    Schema = spectra:schema(
+        json_schema, codec_literal_union_consumer, {type, remote_extended_tag, 0}, [pre_encoded]
+    ),
+    ?assertNot(maps:is_key(anyOf, Schema)),
+    ?assertMatch(#{type := <<"string">>, enum := _}, Schema),
+    #{enum := EnumValues} = Schema,
+    ?assertEqual([<<"alpha">>, <<"beta">>, <<"delta">>], lists:sort(EnumValues)).
+
+remote_codec_no_schema_in_union_test() ->
+    ?assertError(
+        {schema_not_implemented, codec_no_schema_module, {type, point, 0}},
+        spectra:schema(
+            json_schema,
+            codec_literal_union_consumer,
+            {type, remote_no_schema_union, 0},
+            [pre_encoded]
+        )
+    ).
+
+codec_map_key_schema_test() ->
+    ?assertError(
+        {type_not_supported, _},
+        spectra:schema(
+            json_schema, codec_literal_union_module, {type, level_map, 0}, [pre_encoded]
+        )
+    ),
+    ?assertError(
+        {type_not_supported, _},
+        spectra:schema(
+            json_schema, codec_literal_union_consumer, {type, remote_level_map, 0}, [pre_encoded]
+        )
+    ),
+    application:set_env(
+        spectra,
+        codecs,
+        #{{codec_literal_union_consumer, {type, level, 0}} => codec_literal_union_module}
+    ),
+    try
+        ?assertError(
+            {type_not_supported, _},
+            spectra:schema(
+                json_schema, codec_literal_union_consumer, {type, local_level_map, 0}, [pre_encoded]
+            )
+        )
+    after
+        application:unset_env(spectra, codecs)
+    end,
+    ExpectedKeyCodeSchema = #{
+        '$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
+        type => <<"object">>,
+        propertyNames => #{type => <<"string">>, pattern => <<"^code_(red|blue)$">>},
+        additionalProperties => #{type => <<"integer">>}
+    },
+    ?assertEqual(
+        ExpectedKeyCodeSchema,
+        spectra:schema(
+            json_schema, codec_literal_union_module, {type, key_code_map, 0}, [pre_encoded]
+        )
+    ),
+    ?assertEqual(
+        ExpectedKeyCodeSchema,
+        spectra:schema(
+            json_schema, codec_literal_union_consumer, {type, remote_key_code_map, 0}, [pre_encoded]
+        )
+    ),
+    LocalTagMapSchema = spectra:schema(
+        json_schema, codec_literal_union_module, {type, tag_map, 0}, [pre_encoded]
+    ),
+    RemoteTagMapSchema = spectra:schema(
+        json_schema, codec_literal_union_consumer, {type, remote_tag_map, 0}, [pre_encoded]
+    ),
+    ?assertMatch(
+        #{
+            type := <<"object">>,
+            propertyNames := #{type := <<"string">>, enum := _},
+            additionalProperties := #{type := <<"integer">>}
+        },
+        LocalTagMapSchema
+    ),
+    ?assertMatch(
+        #{
+            type := <<"object">>,
+            propertyNames := #{type := <<"string">>, enum := _},
+            additionalProperties := #{type := <<"integer">>}
+        },
+        RemoteTagMapSchema
+    ),
+    #{propertyNames := #{enum := LocalTagEnum}} = LocalTagMapSchema,
+    #{propertyNames := #{enum := RemoteTagEnum}} = RemoteTagMapSchema,
+    ?assertEqual([<<"alpha">>, <<"beta">>], lists:sort(LocalTagEnum)),
+    ?assertEqual([<<"alpha">>, <<"beta">>], lists:sort(RemoteTagEnum)),
+    application:set_env(
+        spectra,
+        codecs,
+        #{{calendar, {type, date, 0}} => spectra_calendar_codec}
+    ),
+    try
+        ?assertMatch(
+            #{type := <<"object">>, additionalProperties := #{type := <<"integer">>}},
+            spectra:schema(
+                json_schema,
+                codec_literal_union_consumer,
+                {type, calendar_key_map, 0},
+                [pre_encoded]
+            )
+        ),
+        ?assertEqual(
+            {ok, #{<<"2024-01-15">> => 42}},
+            spectra:encode(
+                json,
+                codec_literal_union_consumer,
+                {type, calendar_key_map, 0},
+                #{{2024, 1, 15} => 42},
+                [pre_encoded]
+            )
+        ),
+        ?assertEqual(
+            {ok, #{{2024, 1, 15} => 42}},
+            spectra:decode(
+                json,
+                codec_literal_union_consumer,
+                {type, calendar_key_map, 0},
+                #{<<"2024-01-15">> => 42},
+                [pre_decoded]
+            )
+        )
+    after
+        application:unset_env(spectra, codecs)
+    end.
+
+codec_map_key_ambiguous_schema_fallback_test() ->
+    ?assertMatch(
+        #{type := <<"object">>, additionalProperties := #{type := <<"integer">>}},
+        spectra:schema(
+            json_schema, codec_literal_union_module, {type, format_only_id_map, 0}, [pre_encoded]
+        )
+    ),
+    ?assertMatch(
+        #{type := <<"object">>, additionalProperties := #{type := <<"integer">>}},
+        spectra:schema(
+            json_schema,
+            codec_literal_union_consumer,
+            {type, remote_format_only_id_map, 0},
+            [pre_encoded]
+        )
+    ),
+    ?assertEqual(
+        {ok, #{<<"id">> => 1}},
+        spectra:encode(
+            json,
+            codec_literal_union_consumer,
+            {type, remote_format_only_id_map, 0},
+            #{<<"id">> => 1},
+            [pre_encoded]
+        )
+    ),
+    ?assertMatch(
+        #{type := <<"object">>, additionalProperties := #{type := <<"integer">>}},
+        spectra:schema(
+            json_schema, codec_literal_union_module, {type, empty_schema_id_map, 0}, [pre_encoded]
+        )
+    ),
+    ?assertMatch(
+        #{type := <<"object">>, additionalProperties := #{type := <<"integer">>}},
+        spectra:schema(
+            json_schema, codec_literal_union_module, {type, anyof_unknown_key_map, 0}, [pre_encoded]
+        )
+    ),
+    ?assertError(
+        {type_not_supported, _},
+        spectra:schema(
+            json_schema, codec_literal_union_module, {type, empty_schema_pair_map, 0}, [pre_encoded]
+        )
+    ).
+
+codec_map_key_schema_variants_test() ->
+    lists:foreach(
+        fun(TypeName) ->
+            ?assertMatch(
+                #{type := <<"object">>, additionalProperties := #{type := <<"integer">>}},
+                spectra:schema(
+                    json_schema, codec_literal_union_module, {type, TypeName, 0}, [pre_encoded]
+                )
+            )
+        end,
+        [
+            const_str_key_map,
+            type_list_str_key_map,
+            anyof_str_key_map,
+            oneof_str_key_map
+        ]
+    ),
+    ?assertMatch(
+        #{
+            type := <<"object">>,
+            propertyNames := #{enum := [<<"x">>, <<"y">>]},
+            additionalProperties := #{type := <<"integer">>}
+        },
+        spectra:schema(
+            json_schema, codec_literal_union_module, {type, enum_str_key_map, 0}, [pre_encoded]
+        )
+    ),
+    lists:foreach(
+        fun(TypeName) ->
+            ?assertError(
+                {type_not_supported, _},
+                spectra:schema(
+                    json_schema, codec_literal_union_module, {type, TypeName, 0}, [pre_encoded]
+                )
+            )
+        end,
+        [
+            const_int_key_map,
+            type_list_nullable_key_map,
+            enum_mixed_key_map,
+            anyof_mixed_key_map,
+            anyof_empty_key_map,
+            oneof_int_key_map
+        ]
+    ).
+
+codec_record_map_key_schema_test() ->
+    ?assertMatch(
+        #{
+            type := <<"object">>,
+            propertyNames := #{type := <<"string">>, pattern := <<"^rk_">>},
+            additionalProperties := #{type := <<"integer">>}
+        },
+        spectra:schema(
+            json_schema, codec_literal_union_module, {type, rec_key_map, 0}, [pre_encoded]
+        )
+    ),
+    lists:foreach(
+        fun(TypeName) ->
+            ?assertError(
+                {type_not_supported, _},
+                spectra:schema(
+                    json_schema, codec_literal_union_module, {type, TypeName, 0}, [pre_encoded]
+                )
+            )
+        end,
+        [arr_rec_map, ambig_rec_map, plain_rec_map]
+    ).
+
+codec_param_alias_map_key_schema_test() ->
+    ?assertMatch(
+        #{
+            type := <<"object">>,
+            propertyNames := #{type := <<"string">>, pattern := <<"^pk_[a-z]+$">>},
+            additionalProperties := #{type := <<"integer">>}
+        },
+        spectra:schema(
+            json_schema,
+            codec_literal_union_consumer,
+            {type, bounded_param_key_map, 0},
+            [pre_encoded]
+        )
+    ).
+
+nested_codec_literal_union_schema_test() ->
+    ?assertMatch(
+        #{
+            anyOf := [
+                #{
+                    anyOf := [
+                        #{enum := [<<"active">>]},
+                        #{type := <<"integer">>, enum := [1, 2]}
+                    ]
+                },
+                #{enum := [<<"inactive">>]}
+            ]
+        },
+        spectra:schema(
+            json_schema, codec_literal_union_module, {type, nested_level_union, 0}, [pre_encoded]
+        )
+    ).
+
+remote_codec_no_schema_literal_union_test() ->
+    ?assertError(
+        {schema_not_implemented, codec_no_schema_module, {type, level, 0}},
+        spectra:schema(
+            json_schema,
+            codec_literal_union_consumer,
+            {type, remote_no_schema_literal_union, 0},
+            [pre_encoded]
+        )
+    ).

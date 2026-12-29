@@ -22,7 +22,8 @@ json_roundtrip_safe(#sp_nonempty_list{type = E}) ->
 json_roundtrip_safe(#sp_tuple{}) ->
     false;
 json_roundtrip_safe(#sp_map{fields = Fields}) ->
-    lists:all(fun json_map_field_safe/1, Fields);
+    length([F || #typed_map_field{} = F <- Fields]) =< 1 andalso
+        lists:all(fun json_map_field_safe/1, Fields);
 json_roundtrip_safe(#sp_rec{fields = Fields}) ->
     lists:all(
         fun(#sp_rec_field{type = T}) -> json_roundtrip_safe(T) end,
@@ -31,7 +32,11 @@ json_roundtrip_safe(#sp_rec{fields = Fields}) ->
 json_roundtrip_safe(#sp_rec_ref{}) ->
     false;
 json_roundtrip_safe(#sp_union{types = Types}) ->
-    lists:all(fun json_roundtrip_safe/1, Types);
+    %% Decoding is first-match over an untagged wire format, so unions whose
+    %% branches share a JSON wire type with different Erlang representations
+    %% cannot roundtrip unambiguously.
+    Flat = flatten_union(Types),
+    lists:all(fun json_roundtrip_safe/1, Flat) andalso json_union_unambiguous(Flat);
 json_roundtrip_safe(#sp_user_type_ref{}) ->
     false;
 json_roundtrip_safe(#sp_remote_type{}) ->
@@ -71,6 +76,75 @@ json_simple_safe(nonempty_binary) -> true;
 json_simple_safe(string) -> true;
 json_simple_safe(nonempty_string) -> true;
 json_simple_safe(_) -> false.
+
+flatten_union(Types) ->
+    lists:flatmap(
+        fun
+            (#sp_union{types = Nested}) -> flatten_union(Nested);
+            (T) -> [T]
+        end,
+        Types
+    ).
+
+json_union_unambiguous(Flat) ->
+    Grouped = lists:foldl(
+        fun(T, Acc) ->
+            Tag = json_wire_tag(T),
+            maps:update_with(Tag, fun(Existing) -> [T | Existing] end, [T], Acc)
+        end,
+        #{},
+        Flat
+    ),
+    maps:fold(
+        fun
+            (Tag, Group, Acc) when Tag =:= null; Tag =:= array; Tag =:= object ->
+                Acc andalso length(Group) =< 1;
+            (string, Group, Acc) ->
+                Acc andalso
+                    (length(Group) =< 1 orelse
+                        lists:all(fun(T) -> is_record(T, sp_literal) end, Group));
+            (Tag, _Group, Acc) when Tag =:= boolean; Tag =:= number ->
+                Acc
+        end,
+        true,
+        Grouped
+    ).
+
+json_wire_tag(#sp_literal{value = V}) when V =:= nil orelse V =:= undefined -> null;
+json_wire_tag(#sp_literal{value = V}) when is_boolean(V) -> boolean;
+json_wire_tag(#sp_literal{value = V}) when is_integer(V) -> number;
+json_wire_tag(#sp_literal{value = []}) ->
+    array;
+json_wire_tag(#sp_literal{value = V}) when is_atom(V) -> string;
+json_wire_tag(#sp_simple_type{type = boolean}) ->
+    boolean;
+json_wire_tag(#sp_simple_type{type = T}) when
+    T =:= integer;
+    T =:= non_neg_integer;
+    T =:= neg_integer;
+    T =:= pos_integer;
+    T =:= float;
+    T =:= number
+->
+    number;
+json_wire_tag(#sp_range{}) ->
+    number;
+json_wire_tag(#sp_simple_type{type = T}) when
+    T =:= binary;
+    T =:= nonempty_binary;
+    T =:= string;
+    T =:= nonempty_string;
+    T =:= atom
+->
+    string;
+json_wire_tag(#sp_list{}) ->
+    array;
+json_wire_tag(#sp_nonempty_list{}) ->
+    array;
+json_wire_tag(#sp_map{}) ->
+    object;
+json_wire_tag(#sp_rec{}) ->
+    object.
 
 -spec binary_string_roundtrip_safe(spectra:sp_type()) -> boolean().
 binary_string_roundtrip_safe(#sp_simple_type{type = T}) ->
