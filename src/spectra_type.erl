@@ -50,18 +50,33 @@ missing sentinel.
 ) ->
     {true, spectra:missing_value()} | false.
 can_be_missing(TypeInfo, Type) ->
+    can_be_missing(TypeInfo, Type, #{}).
+
+-spec can_be_missing(
+    TypeInfo :: spectra:type_info(),
+    Type :: spectra:sp_type(),
+    Visited :: #{{atom(), arity()} => true}
+) ->
+    {true, spectra:missing_value()} | false.
+can_be_missing(TypeInfo, Type, Visited) ->
     case Type of
         #sp_type_with_variables{type = Type2} ->
-            can_be_missing(TypeInfo, Type2);
+            can_be_missing(TypeInfo, Type2, Visited);
         #sp_union{types = Types} ->
-            union_missing_value(TypeInfo, Types, false);
+            union_missing_value(TypeInfo, Types, false, Visited);
         #sp_literal{value = LiteralValue} when
             LiteralValue =:= nil orelse LiteralValue =:= undefined
         ->
             {true, LiteralValue};
         #sp_user_type_ref{type_name = TypeName, arity = TypeArity} ->
-            RefType = spectra_type_info:get_type(TypeInfo, TypeName, TypeArity),
-            can_be_missing(TypeInfo, RefType);
+            Key = {TypeName, TypeArity},
+            case maps:is_key(Key, Visited) of
+                true ->
+                    false;
+                false ->
+                    RefType = spectra_type_info:get_type(TypeInfo, TypeName, TypeArity),
+                    can_be_missing(TypeInfo, RefType, Visited#{Key => true})
+            end;
         _ ->
             false
     end.
@@ -69,16 +84,17 @@ can_be_missing(TypeInfo, Type) ->
 -spec union_missing_value(
     TypeInfo :: spectra:type_info(),
     Types :: [spectra:sp_type()],
-    Acc :: {true, spectra:missing_value()} | false
+    Acc :: {true, spectra:missing_value()} | false,
+    Visited :: #{{atom(), arity()} => true}
 ) -> {true, spectra:missing_value()} | false.
-union_missing_value(_TypeInfo, [], Acc) ->
+union_missing_value(_TypeInfo, [], Acc, _Visited) ->
     Acc;
-union_missing_value(TypeInfo, [Type | Rest], Acc) ->
-    case can_be_missing(TypeInfo, Type) of
+union_missing_value(TypeInfo, [Type | Rest], Acc, Visited) ->
+    case can_be_missing(TypeInfo, Type, Visited) of
         false ->
-            union_missing_value(TypeInfo, Rest, Acc);
+            union_missing_value(TypeInfo, Rest, Acc, Visited);
         {true, _} = Missing ->
-            union_missing_value(TypeInfo, Rest, Missing)
+            union_missing_value(TypeInfo, Rest, Missing, Visited)
     end.
 
 -doc """
@@ -92,21 +108,36 @@ encoding handles types like `integer() | undefined | nil` consistently.
     TypeInfo :: spectra:type_info(), Type :: spectra:sp_type(), Value :: dynamic()
 ) -> boolean().
 is_missing_value(TypeInfo, Type, Value) when Value =:= nil orelse Value =:= undefined ->
+    is_missing_value(TypeInfo, Type, Value, #{});
+is_missing_value(_TypeInfo, _Type, _Value) ->
+    false.
+
+-spec is_missing_value(
+    TypeInfo :: spectra:type_info(),
+    Type :: spectra:sp_type(),
+    Value :: spectra:missing_value(),
+    Visited :: #{{atom(), arity()} => true}
+) -> boolean().
+is_missing_value(TypeInfo, Type, Value, Visited) ->
     case Type of
         #sp_type_with_variables{type = Type2} ->
-            is_missing_value(TypeInfo, Type2, Value);
+            is_missing_value(TypeInfo, Type2, Value, Visited);
         #sp_union{types = Types} ->
-            lists:any(fun(T) -> is_missing_value(TypeInfo, T, Value) end, Types);
+            lists:any(fun(T) -> is_missing_value(TypeInfo, T, Value, Visited) end, Types);
         #sp_literal{value = Value} ->
             true;
         #sp_user_type_ref{type_name = TypeName, arity = TypeArity} ->
-            RefType = spectra_type_info:get_type(TypeInfo, TypeName, TypeArity),
-            is_missing_value(TypeInfo, RefType, Value);
+            Key = {TypeName, TypeArity},
+            case maps:is_key(Key, Visited) of
+                true ->
+                    false;
+                false ->
+                    RefType = spectra_type_info:get_type(TypeInfo, TypeName, TypeArity),
+                    is_missing_value(TypeInfo, RefType, Value, Visited#{Key => true})
+            end;
         _ ->
             false
-    end;
-is_missing_value(_TypeInfo, _Type, _Value) ->
-    false.
+    end.
 
 -doc "Extracts the meta map from any `sp_type()` record.".
 -spec get_meta(spectra:sp_type()) -> spectra:sp_type_meta().
