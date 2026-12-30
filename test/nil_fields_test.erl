@@ -399,7 +399,7 @@ omit_schema_is_unchanged() ->
     assert_json_schema(
         <<
             "{\"type\":\"object\",\"$schema\":\"https://json-schema.org/draft/2020-12/schema\","
-            "\"additionalProperties\":false,\"required\":[\"name\"],\"properties\":{"
+            "\"required\":[\"name\"],\"properties\":{"
             "\"bio\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},"
             "\"nickname\":{\"type\":\"string\"}}}"
         >>,
@@ -415,7 +415,7 @@ omit_schema_is_unchanged() ->
     assert_json_schema(
         <<
             "{\"type\":\"object\",\"$schema\":\"https://json-schema.org/draft/2020-12/schema\","
-            "\"additionalProperties\":false,\"properties\":{"
+            "\"properties\":{"
             "\"score\":{\"anyOf\":[{\"type\":\"integer\"},{\"type\":\"string\"}]},"
             "\"status\":{\"type\":\"string\",\"enum\":[\"active\",\"inactive\"]},"
             "\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}"
@@ -425,14 +425,14 @@ omit_schema_is_unchanged() ->
     assert_json_schema(
         <<
             "{\"type\":\"object\",\"$schema\":\"https://json-schema.org/draft/2020-12/schema\","
-            "\"additionalProperties\":false,\"required\":[\"labels\",\"members\",\"lead\"],"
+            "\"required\":[\"labels\",\"members\",\"lead\"],"
             "\"properties\":{\"backup\":{\"type\":\"object\",\"required\":[\"name\"],"
             "\"properties\":{\"name\":{\"type\":\"string\"},\"phone\":{\"type\":\"string\"}}},"
             "\"labels\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"}},"
             "\"lead\":{\"type\":\"object\",\"required\":[\"name\"],"
             "\"properties\":{\"name\":{\"type\":\"string\"},\"phone\":{\"type\":\"string\"}}},"
             "\"members\":{\"type\":\"array\",\"items\":{\"type\":\"object\","
-            "\"additionalProperties\":false,\"required\":[\"name\"],\"properties\":{"
+            "\"required\":[\"name\"],\"properties\":{"
             "\"bio\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},"
             "\"nickname\":{\"type\":\"string\"}}}},"
             "\"status\":{\"type\":\"string\",\"enum\":[\"active\",\"inactive\"]}}}"
@@ -919,8 +919,7 @@ null_payment_schema() ->
                 <<"properties">> => #{
                     <<"name">> => #{<<"type">> => <<"string">>},
                     <<"email">> => Nullable
-                },
-                <<"additionalProperties">> => false
+                }
             }
         }
     }.

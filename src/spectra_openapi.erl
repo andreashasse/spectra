@@ -48,10 +48,13 @@
     http_status_code/0,
     openapi_metadata/0,
     openapi_spec/0,
-    openapi_webhooks/0
+    openapi_webhooks/0,
+    openapi_option/0
 ]).
 
 -define(DEFAULT_CONTENT_TYPE, <<"application/json">>).
+
+-type openapi_option() :: pre_encoded | {pre_encoded, boolean()}.
 
 -type http_method() :: get | put | post | delete | options | head | patch | trace.
 %% The binary is an OpenAPI 3.1 status code range, "1XX" to "5XX".
@@ -798,7 +801,7 @@ endpoints_to_openapi(MetaData, Endpoints) ->
 -spec endpoints_to_openapi(
     MetaData :: openapi_metadata(),
     Endpoints :: [endpoint_spec()],
-    Options :: [spectra:schema_option()]
+    Options :: [openapi_option()]
 ) ->
     {ok, json:encode_value() | iodata()} | {error, [spectra:error()]}.
 endpoints_to_openapi(MetaData, Endpoints, Options) when is_list(Endpoints) ->
@@ -836,7 +839,7 @@ or `security => []` to opt it out entirely.
     MetaData :: openapi_metadata(),
     Endpoints :: [endpoint_spec()],
     Webhooks :: [webhook_spec()],
-    Options :: [spectra:schema_option()]
+    Options :: [openapi_option()]
 ) ->
     {ok, json:encode_value() | iodata()} | {error, [spectra:error()]}.
 to_openapi(MetaData, Endpoints, Webhooks, Options) when

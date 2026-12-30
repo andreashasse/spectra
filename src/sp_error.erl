@@ -13,6 +13,7 @@ offending type and value.
     type_mismatch/2,
     type_mismatch/3,
     missing_data/3,
+    unknown_field/3,
     not_matched_fields/2,
     no_match/3,
     append_location/2
@@ -50,6 +51,19 @@ type_mismatch(Type, Value, Ctx) ->
 missing_data(Type, Value, Location) ->
     #sp_error{
         type = missing_data,
+        location = Location,
+        ctx = #{type => Type, value => Value}
+    }.
+
+-doc "Creates an error for an unexpected key in a JSON object.".
+-spec unknown_field(
+    spectra:sp_type_or_ref() | spectra:map_field() | spectra:record_field(),
+    dynamic(),
+    [binary() | string() | atom() | integer()]
+) -> #sp_error{}.
+unknown_field(Type, Value, Location) ->
+    #sp_error{
+        type = unknown_field,
         location = Location,
         ctx = #{type => Type, value => Value}
     }.
