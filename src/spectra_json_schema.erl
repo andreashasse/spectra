@@ -24,7 +24,7 @@
 -type ref_key() ::
     {module(), {type, atom(), arity()}, [spectra:sp_type()], spectra:sp_type_meta()}
     | {module(), {record, atom()}, [spectra:record_field_arg()], spectra:sp_type_meta()}.
--type config_key() :: {spectra:nil_fields(), boolean()}.
+-type config_key() :: {spectra:nil_fields(), boolean(), spectra:unknown_fields()}.
 -type def_key() :: {ref_key(), config_key()}.
 -type name_source() :: {module(), spectra:sp_type_reference()} | {name, binary()}.
 -type active_entry() :: {pos_integer(), non_neg_integer(), name_source()}.
@@ -158,8 +158,12 @@ schema_def_name(_Module, TypeRef) ->
     type_ref_to_def_name(TypeRef).
 
 -spec config_key(spectra:sp_config()) -> config_key().
-config_key(#sp_config{nil_fields = NilFields, missing_value_as_null = MissingAsNull}) ->
-    {NilFields, MissingAsNull}.
+config_key(#sp_config{
+    nil_fields = NilFields,
+    missing_value_as_null = MissingAsNull,
+    unknown_fields = UnknownFields
+}) ->
+    {NilFields, MissingAsNull, UnknownFields}.
 
 -spec new_state(binary(), #{def_key() => binary()}, #{binary() => true}) -> schema_state().
 new_state(RefPrefix, ComponentNames, UsedNames) ->
@@ -1376,33 +1380,50 @@ map_fields_to_schema(TypeInfo, Fields, Config, State) ->
         fun({Key, Value, SkipValue}, Acc) ->
             map_add_if_not_value(Acc, Key, Value, SkipValue)
         end,
-        #{type => <<"object">>, additionalProperties => additional_properties(ValueSchemas)},
+        #{type => <<"object">>},
         [
             {properties, Properties, #{}},
             {required, Required, []},
-            {propertyNames, property_names(Properties, KeySchemas), undefined}
+            {additionalProperties, additional_properties(ValueSchemas, Config), undefined},
+            {propertyNames, property_names(Properties, KeySchemas, Config), undefined}
         ]
     ),
     {Schema, State1}.
 
--spec additional_properties([json_schema_object()]) -> boolean() | json_schema_object().
-additional_properties([]) ->
+-spec additional_properties([json_schema_object()], spectra:sp_config()) ->
+    boolean() | json_schema_object() | undefined.
+additional_properties([], #sp_config{unknown_fields = reject}) ->
     false;
-additional_properties(ValueSchemas) ->
+additional_properties([], #sp_config{unknown_fields = ignore}) ->
+    undefined;
+additional_properties(ValueSchemas, _Config) ->
     case lists:member(#{}, ValueSchemas) of
         true -> true;
         false -> any_of_schemas(ValueSchemas)
     end.
 
-%% propertyNames constrains every key, so it is only emitted when the map has no
-%% literal fields whose names it would also have to admit.
--spec property_names(map(), [json_schema_object()]) -> json_schema_object() | undefined.
-property_names(Properties, [_ | _] = KeySchemas) when map_size(Properties) =:= 0 ->
+%% propertyNames constrains every key, so in ignore mode it is only emitted
+%% when the map has no literal fields. In reject mode, when every typed key
+%% schema is constrained, emit anyOf admitting the literal field names and the
+%% typed key schemas so the schema matches decode.
+-spec property_names(
+    #{binary() => json_schema_object()}, [json_schema_object()], spectra:sp_config()
+) ->
+    json_schema_object() | undefined.
+property_names(Properties, [_ | _] = KeySchemas, _Config) when map_size(Properties) =:= 0 ->
     case lists:any(fun is_constrained_key_schema/1, KeySchemas) of
         true -> any_of_schemas(KeySchemas);
         false -> undefined
     end;
-property_names(_Properties, _KeySchemas) ->
+property_names(Properties, [_ | _] = KeySchemas, #sp_config{unknown_fields = reject}) ->
+    case lists:all(fun is_constrained_key_schema/1, KeySchemas) of
+        true ->
+            LiteralNames = lists:sort(maps:keys(Properties)),
+            any_of_schemas([#{enum => LiteralNames} | KeySchemas]);
+        false ->
+            undefined
+    end;
+property_names(_Properties, _KeySchemas, _Config) ->
     undefined.
 
 -spec is_constrained_key_schema(json_schema_object()) -> boolean().
@@ -1419,14 +1440,20 @@ any_of_schemas(Schemas) ->
 -spec process_map_fields(
     spectra:type_info(),
     [spectra:map_field()],
-    map(),
+    #{binary() => json_schema_object()},
     [binary()],
     [json_schema_object()],
     [json_schema_object()],
     spectra:sp_config(),
     schema_state()
 ) ->
-    {map(), [binary()], [json_schema_object()], [json_schema_object()], schema_state()}.
+    {
+        #{binary() => json_schema_object()},
+        [binary()],
+        [json_schema_object()],
+        [json_schema_object()],
+        schema_state()
+    }.
 process_map_fields(_TypeInfo, [], Properties, Required, KeySchemas, ValueSchemas, _Config, State) ->
     {Properties, Required, lists:reverse(KeySchemas), lists:reverse(ValueSchemas), State};
 process_map_fields(
@@ -1502,14 +1529,15 @@ record_fields_to_schema(TypeInfo, #sp_rec{fields = Fields, meta = Meta}, Config,
     {Properties, Required, State1} = process_record_fields(
         TypeInfo, FilteredFields, #{}, [], Config, State
     ),
-    {
-        #{
-            type => <<"object">>,
-            properties => Properties,
-            required => Required
-        },
-        State1
-    }.
+    Base = #{
+        type => <<"object">>,
+        properties => Properties,
+        required => Required
+    },
+    Schema = map_add_if_not_value(
+        Base, additionalProperties, additional_properties([], Config), undefined
+    ),
+    {Schema, State1}.
 
 -spec process_record_fields(
     spectra:type_info(),

@@ -1,6 +1,7 @@
 -module(recursive_schema_test).
 
 -include_lib("eunit/include/eunit.hrl").
+-include("../include/spectra.hrl").
 
 -compile(nowarn_unused_type).
 
@@ -405,7 +406,6 @@ recursive_map_and_union_test() ->
             '$defs' => #{
                 <<"MapNode0">> => #{
                     type => <<"object">>,
-                    additionalProperties => false,
                     properties => #{
                         <<"value">> => #{type => <<"integer">>},
                         <<"next">> => #{'$ref' => <<"#/$defs/MapNode0">>}
@@ -441,6 +441,55 @@ recursive_map_and_union_test() ->
     ),
     assert_valid_json_schema(UnionSchema).
 
+reject_unknown_fields_on_recursive_types_test() ->
+    Options = [pre_encoded, {unknown_fields, reject}],
+    MapSchema = spectra:schema(json_schema, ?MODULE, {type, mutual_a, 0}, Options),
+    ?assertMatch(
+        #{
+            '$defs' := #{
+                <<"MutualA0">> := #{additionalProperties := false},
+                <<"MutualB0">> := #{additionalProperties := false}
+            }
+        },
+        MapSchema
+    ),
+    assert_valid_json_schema(MapSchema),
+    Valid = #{<<"val">> => 1, <<"b">> => #{<<"label">> => <<"x">>}},
+    Invalid = #{<<"val">> => 1, <<"b">> => #{<<"label">> => <<"x">>, <<"extra">> => 1}},
+    validate_instances_or_skip(MapSchema, [Valid], [Invalid]),
+    ?assertMatch(
+        {error, [#sp_error{type = unknown_field, location = [b, <<"extra">>]}]},
+        spectra:decode(json, ?MODULE, {type, mutual_a, 0}, Invalid, [
+            pre_decoded, {unknown_fields, reject}
+        ])
+    ),
+
+    RecordSchema = spectra:schema(json_schema, ?MODULE, {record, tree}, Options),
+    ?assertMatch(#{'$defs' := #{<<"Tree">> := #{additionalProperties := false}}}, RecordSchema),
+    assert_valid_json_schema(RecordSchema).
+
+reject_unknown_fields_openapi_recursive_types_test() ->
+    application:set_env(spectra, unknown_fields, reject),
+    try
+        {ok, Spec} = to_openapi_spec([
+            get_endpoint(<<"/nodes">>, ?MODULE, {type, node_wrapper, 0})
+        ]),
+        ?assertMatch(
+            #{
+                <<"components">> := #{
+                    <<"schemas">> := #{
+                        <<"NodeWrapper0">> := #{additionalProperties := false},
+                        <<"NodeT0">> := #{additionalProperties := false}
+                    }
+                }
+            },
+            Spec
+        ),
+        assert_valid_openapi(Spec)
+    after
+        application:unset_env(spectra, unknown_fields)
+    end.
+
 mutual_recursion_and_deduplication_test() ->
     LocalSchema = schema({type, mutual_a, 0}),
     ?assertEqual(
@@ -450,7 +499,6 @@ mutual_recursion_and_deduplication_test() ->
             '$defs' => #{
                 <<"MutualA0">> => #{
                     type => <<"object">>,
-                    additionalProperties => false,
                     properties => #{
                         <<"val">> => #{type => <<"integer">>},
                         <<"b">> => #{'$ref' => <<"#/$defs/MutualB0">>}
@@ -459,7 +507,6 @@ mutual_recursion_and_deduplication_test() ->
                 },
                 <<"MutualB0">> => #{
                     type => <<"object">>,
-                    additionalProperties => false,
                     properties => #{
                         <<"label">> => #{type => <<"string">>},
                         <<"a">> => #{'$ref' => <<"#/$defs/MutualA0">>}
@@ -810,7 +857,6 @@ unicode_type_names_test() ->
         #{
             '$schema' => ?SCHEMA_2020_12,
             type => <<"object">>,
-            additionalProperties => false,
             properties => #{<<"a">> => #{type => <<"integer">>}},
             required => [<<"a">>]
         },

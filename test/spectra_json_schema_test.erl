@@ -373,8 +373,7 @@ map_types_test() ->
                     <<"name">> => #{type => <<"string">>},
                     <<"age">> => #{type => <<"integer">>}
                 },
-            required => [<<"age">>, <<"name">>],
-            additionalProperties => false
+            required => [<<"age">>, <<"name">>]
         },
         MapSchema
     ),
@@ -393,8 +392,7 @@ map_types_test() ->
                     <<"config">> => #{type => <<"string">>},
                     <<"timeout">> => #{type => <<"integer">>}
                 },
-            required => [<<"timeout">>, <<"config">>],
-            additionalProperties => false
+            required => [<<"timeout">>, <<"config">>]
         },
         FlexibleMapSchema
     ),
@@ -416,8 +414,7 @@ map_with_optional_field_test() ->
                     <<"name">> => #{type => <<"string">>},
                     <<"age">> => #{type => [<<"integer">>, <<"null">>]}
                 },
-            required => [<<"name">>],
-            additionalProperties => false
+            required => [<<"name">>]
         },
         Schema
     ),

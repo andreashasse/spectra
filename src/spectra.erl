@@ -73,9 +73,11 @@
 -type missing_value() :: undefined | nil.
 -type literal_value() :: integer() | atom() | [].
 -type record_field() :: #sp_rec_field{}.
--type decode_option() :: pre_decoded | {pre_decoded, boolean()}.
+-type decode_option() ::
+    pre_decoded | {pre_decoded, boolean()} | {unknown_fields, unknown_fields()}.
 -type encode_option() :: pre_encoded | {pre_encoded, boolean()} | {nil_fields, omit | null}.
--type schema_option() :: pre_encoded | {pre_encoded, boolean()}.
+-type schema_option() ::
+    pre_encoded | {pre_encoded, boolean()} | {unknown_fields, unknown_fields()}.
 -type codec_key() :: {module(), sp_type_reference()}.
 -type module_types_cache() :: persistent | local | none.
 -doc """
@@ -97,6 +99,23 @@ A whole value whose type can be missing encodes the missing value as `null`;
 its schema allows `null` unless the setting is `omit`.
 """.
 -type nil_fields() :: omit_or_null | omit | null.
+-doc """
+How unknown object keys are handled when decoding JSON objects and generating
+JSON Schemas / OpenAPI schemas. Set it with `{spectra, [{unknown_fields, Value}]}`,
+or override per call with `{unknown_fields, Value}` on `decode/5` and `schema/4`.
+
+- `ignore` (the default): extra keys are ignored when decoding, and records,
+  literal-only maps, and structs omit `additionalProperties` in their schemas.
+- `reject`: extra keys fail decoding with `#sp_error{type = unknown_field}`
+  whose `location` carries the binary key, and records, literal-only maps, and
+  structs emit `"additionalProperties": false` in their schemas.
+
+Maps with typed fields keep their value-schema `additionalProperties`. Under
+`reject`, decoding also rejects any key that matches no literal or typed field
+(including, for `#{atom() => T}`, keys that are not existing atoms, which JSON
+Schema cannot express). OpenAPI generation follows the application setting.
+""".
+-type unknown_fields() :: ignore | reject.
 -type binary_string_decode_opts() :: map().
 -type binary_string_encode_opts() :: map().
 -doc """
@@ -161,6 +180,7 @@ Return type for codec `decode/4` callbacks. See `spectra_codec`.
     codec_key/0,
     module_types_cache/0,
     nil_fields/0,
+    unknown_fields/0,
     schema_option/0,
     sp_config/0
 ]).
@@ -208,6 +228,10 @@ Decodes data from the specified format into an Erlang term based on type informa
 Accepts an options list. Supported options:
 - `pre_decoded`: The input is already a decoded term (e.g. a JSON map from a web framework).
   Skips the deserialization step and passes the value directly to the type decoder.
+- `{unknown_fields, ignore | reject}`: Overrides the `unknown_fields` application
+  setting for this call only (see `t:unknown_fields/0`). Raises `badarg` when the
+  value is not `ignore` or `reject`. The error's stack frame holds the arity
+  instead of the arguments, so `Data` is not logged.
 
 ### Example:
 
@@ -226,13 +250,14 @@ Accepts an options list. Supported options:
 ) ->
     {ok, dynamic()} | {error, [error()]}.
 decode(Format, ModuleOrTypeInfo, TypeOrRef, Data, Options) ->
-    Config = get_config(),
-    spectra_module_types:with_local_cache(Config, fun() ->
-        TypeInfo =
-            case is_atom(ModuleOrTypeInfo) of
-                true -> spectra_module_types:get(ModuleOrTypeInfo, Config);
-                false -> ModuleOrTypeInfo
-            end,
+    Config =
+        case unknown_fields_config(get_config(), Options) of
+            {ok, DecodeConfig} ->
+                DecodeConfig;
+            {error, Cause} ->
+                erlang:error(badarg, none, [{error_info, #{module => ?MODULE, cause => Cause}}])
+        end,
+    with_type_info(ModuleOrTypeInfo, Config, fun(TypeInfo) ->
         do_decode(Format, TypeInfo, TypeOrRef, Data, Options, Config)
     end).
 
@@ -400,12 +425,7 @@ encode(Format, ModuleOrTypeinfo, TypeOrRef, Data, Options) ->
                 %% can hold personal data, does not end up in logged stack traces.
                 erlang:error(badarg, none, [{error_info, #{module => ?MODULE, cause => Cause}}])
         end,
-    spectra_module_types:with_local_cache(Config, fun() ->
-        TypeInfo =
-            case is_atom(ModuleOrTypeinfo) of
-                true -> spectra_module_types:get(ModuleOrTypeinfo, Config);
-                false -> ModuleOrTypeinfo
-            end,
+    with_type_info(ModuleOrTypeinfo, Config, fun(TypeInfo) ->
         do_encode(Format, TypeInfo, TypeOrRef, Data, Options, Config)
     end).
 
@@ -537,6 +557,9 @@ Accepts an options list. Supported options:
 - `pre_encoded`: Skip the final JSON encoding step and return the raw schema map
   instead of encoded `iodata()`. Useful for inspecting or manipulating the schema
   before serialisation.
+- `{unknown_fields, ignore | reject}`: Overrides the `unknown_fields` application
+  setting for this call only (see `t:unknown_fields/0`). Raises `badarg` when the
+  value is not `ignore` or `reject`.
 
 ### Example:
 
@@ -553,13 +576,14 @@ Accepts an options list. Supported options:
 ) ->
     iodata() | dynamic().
 schema(Format, ModuleOrTypeInfo, TypeOrRef, Options) ->
-    Config = get_config(),
-    spectra_module_types:with_local_cache(Config, fun() ->
-        TypeInfo =
-            case is_atom(ModuleOrTypeInfo) of
-                true -> spectra_module_types:get(ModuleOrTypeInfo, Config);
-                false -> ModuleOrTypeInfo
-            end,
+    Config =
+        case unknown_fields_config(get_config(), Options) of
+            {ok, SchemaConfig} ->
+                SchemaConfig;
+            {error, Cause} ->
+                erlang:error(badarg, none, [{error_info, #{module => ?MODULE, cause => Cause}}])
+        end,
+    with_type_info(ModuleOrTypeInfo, Config, fun(TypeInfo) ->
         do_schema(Format, TypeInfo, TypeOrRef, Options, Config)
     end).
 
@@ -692,6 +716,31 @@ type_ref_from_meta(SpType) ->
         #{} -> error
     end.
 
+-spec with_type_info(
+    module() | type_info(),
+    sp_config(),
+    fun((type_info()) -> Result)
+) -> Result.
+with_type_info(ModuleOrTypeInfo, Config, Fun) ->
+    spectra_module_types:with_local_cache(Config, fun() ->
+        TypeInfo =
+            case is_atom(ModuleOrTypeInfo) of
+                true -> spectra_module_types:get(ModuleOrTypeInfo, Config);
+                false -> ModuleOrTypeInfo
+            end,
+        Fun(TypeInfo)
+    end).
+
+-spec unknown_fields_config(sp_config(), [decode_option() | schema_option()]) ->
+    {ok, sp_config()} | {error, {unknown_fields, {invalid_option, term()}}}.
+unknown_fields_config(Config, Options) ->
+    case proplists:get_value(unknown_fields, Options, Config#sp_config.unknown_fields) of
+        Value when Value =:= ignore; Value =:= reject ->
+            {ok, Config#sp_config{unknown_fields = Value}};
+        Value ->
+            {error, {unknown_fields, {invalid_option, Value}}}
+    end.
+
 -spec get_config() -> sp_config().
 get_config() ->
     #sp_config{
@@ -699,7 +748,8 @@ get_config() ->
             application:get_env(spectra, module_types_cache, local)
         ),
         codecs = application:get_env(spectra, codecs, #{}),
-        nil_fields = valid_nil_fields(application:get_env(spectra, nil_fields, omit_or_null))
+        nil_fields = valid_nil_fields(application:get_env(spectra, nil_fields, omit_or_null)),
+        unknown_fields = valid_unknown_fields(application:get_env(spectra, unknown_fields, ignore))
     }.
 
 -spec valid_module_types_cache(term()) -> module_types_cache().
@@ -714,17 +764,23 @@ valid_nil_fields(omit) -> omit;
 valid_nil_fields(null) -> null;
 valid_nil_fields(Value) -> erlang:error({invalid_config, nil_fields, Value}).
 
+-spec valid_unknown_fields(term()) -> unknown_fields().
+valid_unknown_fields(ignore) -> ignore;
+valid_unknown_fields(reject) -> reject;
+valid_unknown_fields(Value) -> erlang:error({invalid_config, unknown_fields, Value}).
+
 -doc """
 Formats the `badarg` errors raised by `encode/5` for an invalid `nil_fields`
-option. Called by `erl_error` and by Elixir to build the error message.
+option and by `decode/5` and `schema/4` for an invalid `unknown_fields` option.
+Called by `erl_error` and by Elixir to build the error message.
 """.
 -spec format_error(Reason :: term(), StackTrace :: erlang:stacktrace()) ->
     #{pos_integer() | general => unicode:chardata()}.
-format_error(badarg, [{_M, _F, _As, Info} | _]) ->
+format_error(badarg, [{_M, _F, Arity, Info} | _]) when is_integer(Arity), Arity > 0 ->
     #{cause := Cause} = proplists:get_value(error_info, Info),
-    #{5 => format_cause(Cause)}.
+    #{Arity => format_cause(Cause)}.
 
--spec format_cause({nil_fields, term()}) -> unicode:chardata().
+-spec format_cause({nil_fields | unknown_fields, term()}) -> unicode:chardata().
 format_cause({nil_fields, null_with_omit_setting}) ->
     <<
         "{nil_fields, null} is not allowed when the nil_fields setting is omit, "
@@ -736,7 +792,9 @@ format_cause({nil_fields, omit_with_null_setting}) ->
         "because that schema requires the fields that would be left out"
     >>;
 format_cause({nil_fields, {invalid_option, Value}}) ->
-    io_lib:format("the nil_fields option must be null or omit, got: ~tp", [Value]).
+    io_lib:format("the nil_fields option must be null or omit, got: ~tp", [Value]);
+format_cause({unknown_fields, {invalid_option, Value}}) ->
+    io_lib:format("the unknown_fields option must be ignore or reject, got: ~tp", [Value]).
 
 json_decode(Binary) ->
     try
