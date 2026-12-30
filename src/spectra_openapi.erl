@@ -1506,7 +1506,7 @@ ref_from_normalized_schema(_Other, _Module) ->
 ) -> [component_ref()].
 expand_component_refs(InitialRefs, ExtraDirectTypes, Config) ->
     InitialCompRefs = [{ref, M, R} || {M, R} <- InitialRefs],
-    InitialState = {#{Ref => true || Ref <- InitialCompRefs}, InitialCompRefs},
+    InitialState = {maps:from_keys(InitialCompRefs, true), InitialCompRefs},
     RecordRefFun = fun(CompRef) ->
         {Visited, Worklist} = erlang:get(?DISC_COLLECTOR_KEY),
         case is_map_key(CompRef, Visited) of
