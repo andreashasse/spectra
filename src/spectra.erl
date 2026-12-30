@@ -596,6 +596,8 @@ resolve_type_ref(TypeInfo, {record, RecordName}) ->
 
 -spec maybe_codec_schema(atom(), type_info(), sp_type_reference(), sp_type(), sp_config()) ->
     spectra_json_schema:json_schema_object().
+maybe_codec_schema(json_schema, TypeInfo, TypeRef, SpType, Config) ->
+    spectra_json_schema:to_schema_ref(TypeInfo, TypeRef, SpType, Config);
 maybe_codec_schema(Format, TypeInfo, TypeRef, SpType, Config) ->
     Module = spectra_type_info:get_module(TypeInfo),
     case spectra_codec:try_codec_schema(Format, TypeInfo, Module, TypeRef, SpType, Config) of
