@@ -72,6 +72,8 @@
 -type http_status_code() :: 100..599 | <<_:24>>.
 -type parameter_location() :: path | query | header | cookie.
 -type openapi_schema() :: json:encode_value() | #{'$ref' := binary()}.
+%% Already a JSON term. Encoding it as json:encode_value() turns null into "null".
+-type encoded_schema() :: term().
 %% Every key here must also appear in openapi_operation().
 -type endpoint_doc() ::
     #{
@@ -180,7 +182,7 @@
 -type openapi_response() ::
     #{
         description := binary(),
-        content => #{binary() => #{schema := openapi_schema()}},
+        content => #{binary() => #{schema := encoded_schema()}},
         headers => #{binary() => openapi_header()}
     }.
 -type openapi_header() ::
@@ -188,12 +190,12 @@
         description => binary(),
         required => boolean(),
         deprecated => boolean(),
-        schema := openapi_schema()
+        schema := encoded_schema()
     }.
 -type openapi_request_body() ::
     #{
         required := boolean(),
-        content := #{binary() => #{schema := openapi_schema()}},
+        content := #{binary() => #{schema := encoded_schema()}},
         description => binary()
     }.
 -type openapi_parameter() ::
@@ -201,7 +203,7 @@
         name := binary(),
         in := parameter_location(),
         required := boolean(),
-        schema := openapi_schema(),
+        schema := encoded_schema(),
         description => binary(),
         deprecated => boolean()
     }.
@@ -224,7 +226,7 @@
         security => [openapi_security_requirement()],
         components =>
             #{
-                schemas => #{binary() => openapi_schema()},
+                schemas => #{binary() => encoded_schema()},
                 securitySchemes => #{binary() => openapi_security_scheme()}
             }
     }.

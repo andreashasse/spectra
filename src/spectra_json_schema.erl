@@ -54,13 +54,15 @@
     container_depth = 0 :: non_neg_integer(),
     inside_container = false :: boolean(),
     min_back_depth = infinity :: pos_integer() | infinity,
-    active = #{} :: #{ref_key() => active_entry()},
+    active = #{} :: #{def_key() => active_entry()},
     component_names = #{} :: #{def_key() => binary()},
     ref_names = #{} :: #{def_key() => binary()},
     used_names = #{} :: #{binary() => true},
     defs = #{} :: #{binary() => json_schema_object()},
     %% True below a union, also through references, unlike inside_container
     in_union = false :: boolean(),
+    %% True while a codec builds a schema
+    in_codec = false :: boolean(),
     %% Refs to discriminated unions that already allow null
     nullable_refs = #{} :: #{binary() => true},
     %% The refs found so far while discover_component_refs/3 runs
@@ -286,7 +288,7 @@ to_component_schema(CompRef, ComponentName, Config, State) ->
             {record, RecordName} ->
                 spectra_type_info:get_record(TypeInfo, RecordName)
         end,
-    {RootKey, _} = RootDefKey = component_def_key(CompRef, Config),
+    RootDefKey = component_def_key(CompRef, Config),
     case {State#schema_state.ref_names, State#schema_state.defs} of
         {#{RootDefKey := ComponentName}, #{ComponentName := ExistingSchema}} ->
             {ExistingSchema, State};
@@ -304,7 +306,7 @@ to_component_schema(CompRef, ComponentName, Config, State) ->
                             tagged_member_schema(TypeInfo, SpType, Property, Tag, Config, St)
                         end
                 end,
-            expand_component_root(RootKey, RootDefKey, ComponentName, State, ExpandFun)
+            expand_component_root(RootDefKey, ComponentName, State, ExpandFun)
     end.
 
 -spec component_ref_name(component_ref()) -> binary().
@@ -341,13 +343,13 @@ discover_component_refs(Target, Config, RefPrefix) ->
     end.
 
 -spec with_active_frame(
-    ref_key(),
+    def_key(),
     name_source(),
     schema_state(),
     fun((schema_state()) -> {Result, schema_state()})
 ) ->
     {Result, pos_integer(), pos_integer() | infinity, boolean(), schema_state()}.
-with_active_frame(RefKey, NameSource, State, Fun) ->
+with_active_frame(DefKey, NameSource, State, Fun) ->
     MyDepth = State#schema_state.depth + 1,
     MyContainerDepth = State#schema_state.container_depth,
     ParentMinBack = State#schema_state.min_back_depth,
@@ -357,7 +359,7 @@ with_active_frame(RefKey, NameSource, State, Fun) ->
         inside_container = false,
         min_back_depth = infinity,
         active = (State#schema_state.active)#{
-            RefKey => {MyDepth, MyContainerDepth, NameSource}
+            DefKey => {MyDepth, MyContainerDepth, NameSource}
         }
     },
     {Result, State2} = Fun(State1),
@@ -367,7 +369,7 @@ with_active_frame(RefKey, NameSource, State, Fun) ->
         depth = MyDepth - 1,
         inside_container = EnteredFromContainer,
         min_back_depth = min_depth(ParentMinBack, PropagatedMinBack),
-        active = maps:remove(RefKey, State2#schema_state.active)
+        active = maps:remove(DefKey, State2#schema_state.active)
     },
     {Result, MyDepth, ChildMinBack, EnteredFromContainer, State3}.
 
@@ -413,16 +415,15 @@ component_root_schema(TypeInfo, Module, TypeRef, SpType, ComponentName, Config, 
     end.
 
 -spec expand_component_root(
-    ref_key(),
     def_key(),
     binary(),
     schema_state(),
     fun((schema_state()) -> {json_schema_object(), schema_state()})
 ) ->
     {json_schema_object(), schema_state()}.
-expand_component_root(RootKey, RootDefKey, ComponentName, State, ExpandFun) ->
+expand_component_root(RootDefKey, ComponentName, State, ExpandFun) ->
     {RawSchema, _MyDepth, _ChildMinBack, _EnteredFromContainer, State1} = with_active_frame(
-        RootKey, {name, ComponentName}, State, ExpandFun
+        RootDefKey, {name, ComponentName}, State, ExpandFun
     ),
     case State1#schema_state.ref_names of
         #{RootDefKey := DefName} ->
@@ -564,12 +565,12 @@ expand_maybe_codec_ref(
     TypeInfo, Module, TypeRef, TargetType, RefKey, NameSource, Config, State, ExpandFun
 ) ->
     DefKey = {RefKey, config_key(Config)},
-    case check_ref_cache_or_cycle(DefKey, RefKey, TargetType, State) of
+    case check_ref_cache_or_cycle(DefKey, TargetType, State) of
         {hit, Result, State1} ->
             {Result, State1};
         miss ->
             {TagResult, MyDepth, ChildMinBack, EnteredFromContainer, State1} = with_active_frame(
-                RefKey,
+                DefKey,
                 NameSource,
                 State,
                 fun(St) ->
@@ -601,12 +602,12 @@ expand_maybe_codec_ref(
     {schema_result(), schema_state()}.
 expand_ref(RefKey, NameSource, TargetType, Config, State, ExpandFun) ->
     DefKey = {RefKey, config_key(Config)},
-    case check_ref_cache_or_cycle(DefKey, RefKey, TargetType, State) of
+    case check_ref_cache_or_cycle(DefKey, TargetType, State) of
         {hit, Result, State1} ->
             {Result, State1};
         miss ->
             {Result, MyDepth, ChildMinBack, EnteredFromContainer, State1} = with_active_frame(
-                RefKey, NameSource, State, ExpandFun
+                DefKey, NameSource, State, ExpandFun
             ),
             finalize_ref(
                 Result, DefKey, NameSource, MyDepth, ChildMinBack, EnteredFromContainer, State1
@@ -614,13 +615,13 @@ expand_ref(RefKey, NameSource, TargetType, Config, State, ExpandFun) ->
     end.
 
 -spec check_ref_cache_or_cycle(
-    def_key(), ref_key(), spectra:sp_type(), schema_state()
+    def_key(), spectra:sp_type(), schema_state()
 ) ->
     {hit, schema_result(), schema_state()} | miss.
-check_ref_cache_or_cycle(DefKey, RefKey, TargetType, State) ->
+check_ref_cache_or_cycle(DefKey, TargetType, State) ->
     RefPrefix = State#schema_state.ref_prefix,
     case {State#schema_state.ref_names, State#schema_state.active} of
-        {#{DefKey := DefName}, #{RefKey := {AncestorDepth, AncestorContainerDepth, _}}} ->
+        {#{DefKey := DefName}, #{DefKey := {AncestorDepth, AncestorContainerDepth, _}}} ->
             case State#schema_state.container_depth =:= AncestorContainerDepth of
                 true ->
                     {hit, unguarded_cycle, State};
@@ -632,7 +633,7 @@ check_ref_cache_or_cycle(DefKey, RefKey, TargetType, State) ->
             end;
         {#{DefKey := DefName}, _} ->
             {hit, #{'$ref' => <<RefPrefix/binary, DefName/binary>>}, State};
-        {_, #{RefKey := {AncestorDepth, AncestorContainerDepth, ActiveNameSource}}} ->
+        {_, #{DefKey := {AncestorDepth, AncestorContainerDepth, ActiveNameSource}}} ->
             case State#schema_state.container_depth =:= AncestorContainerDepth of
                 true ->
                     {hit, unguarded_cycle, State};
@@ -646,7 +647,7 @@ check_ref_cache_or_cycle(DefKey, RefKey, TargetType, State) ->
                     {hit, #{'$ref' => <<RefPrefix/binary, DefName/binary>>}, State2}
             end;
         _ ->
-            case is_growing_args_ref_key(RefKey, State#schema_state.active) of
+            case is_growing_args_def_key(DefKey, State#schema_state.active) of
                 true -> erlang:error({type_not_supported, TargetType});
                 false -> miss
             end
@@ -703,7 +704,8 @@ finalize_ref(Schema, DefKey, NameSource, MyDepth, ChildMinBack, EnteredFromConta
 try_codec_schema_with_state(TypeInfo, Module, TypeRef, TargetType, Config, State) ->
     CodecState = State#schema_state{
         container_depth = State#schema_state.container_depth + 1,
-        inside_container = true
+        inside_container = true,
+        in_codec = true
     },
     Prev = put(?SCHEMA_STATE_KEY, CodecState),
     try
@@ -719,7 +721,8 @@ try_codec_schema_with_state(TypeInfo, Module, TypeRef, TargetType, Config, State
                 end,
             StateRestored = State1#schema_state{
                 container_depth = State#schema_state.container_depth,
-                inside_container = State#schema_state.inside_container
+                inside_container = State#schema_state.inside_container,
+                in_codec = State#schema_state.in_codec
             },
             {HoistedSchema, State2} = hoist_external_defs(RawSchema, StateRestored),
             {ok, HoistedSchema, State2}
@@ -859,16 +862,16 @@ hoist_map_values(Map, State) ->
     ),
     {maps:from_list(Entries), State1}.
 
--spec is_growing_args_ref_key(ref_key(), #{ref_key() => active_entry()}) -> boolean().
-is_growing_args_ref_key({Module, {type, _, _} = TypeRef, [_ | _] = Args, _Meta}, Active) ->
+-spec is_growing_args_def_key(def_key(), #{def_key() => active_entry()}) -> boolean().
+is_growing_args_def_key({{Module, {type, _, _} = TypeRef, [_ | _] = Args, _Meta}, _}, Active) ->
     PrevArgsList = [
         PrevArgs
-     || {M, {type, _, _} = TR, PrevArgs, _} <- maps:keys(Active),
+     || {{M, {type, _, _} = TR, PrevArgs, _}, _} <- maps:keys(Active),
         M =:= Module,
         TR =:= TypeRef
     ],
     has_growing_args(Args, PrevArgsList);
-is_growing_args_ref_key(_RefKey, _Active) ->
+is_growing_args_def_key(_DefKey, _Active) ->
     false.
 
 -spec is_growing_args_visited(
@@ -1304,10 +1307,25 @@ discriminated_union_schema(
 ) when map_size(Names) =:= 0 ->
     inline_discriminated_union(TypeInfo, Union, Config, St);
 discriminated_union_schema(TypeInfo, Union, Config, State) ->
-    #{property := Property, missing_types := MissingTypes, members := Members} =
-        Info = checked_discriminator(
-            spectra_discriminator:resolve_openapi(TypeInfo, Union, Config)
-        ),
+    case spectra_discriminator:resolve_openapi(TypeInfo, Union, Config) of
+        {ok, Info} ->
+            component_discriminated_union(TypeInfo, Union, Info, Config, State);
+        {error, _} when State#schema_state.in_codec ->
+            %% A codec asks for a JSON Schema, where members do not need a name
+            inline_discriminated_union(TypeInfo, Union, Config, State);
+        {error, Reason} ->
+            erlang:error({invalid_discriminator, Reason})
+    end.
+
+-spec component_discriminated_union(
+    spectra:type_info(),
+    #sp_union{},
+    spectra_discriminator:openapi_info(),
+    spectra:sp_config(),
+    schema_state()
+) -> {json_schema_object(), schema_state()}.
+component_discriminated_union(TypeInfo, Union, Info, Config, State) ->
+    #{property := Property, missing_types := MissingTypes, members := Members} = Info,
     CompRefs =
         case Info of
             #{mode := field} -> [{ref, Mod, Ref} || {_Tag, Mod, Ref} <- Members];
@@ -1332,8 +1350,12 @@ discriminated_union_schema(TypeInfo, Union, Config, State) ->
     spectra:type_info(), #sp_union{}, spectra:sp_config(), schema_state()
 ) -> {json_schema_object(), schema_state()}.
 inline_discriminated_union(TypeInfo, Union, Config, State) ->
-    #{missing_types := MissingTypes} =
-        Info = checked_discriminator(spectra_discriminator:resolve(TypeInfo, Union, Config)),
+    Info =
+        case spectra_discriminator:resolve(TypeInfo, Union, Config) of
+            {ok, RuntimeInfo} -> RuntimeInfo;
+            {error, Reason} -> erlang:error({invalid_discriminator, Reason})
+        end,
+    #{missing_types := MissingTypes} = Info,
     {Schemas, State1} =
         case Info of
             #{mode := field, non_missing_members := Members} ->
@@ -1358,10 +1380,6 @@ inline_discriminated_union(TypeInfo, Union, Config, State) ->
                 )
         end,
     {union_with_missing(#{oneOf => Schemas}, MissingTypes, Config, State1), State1}.
-
--spec checked_discriminator({ok, Info} | {error, spectra_discriminator:error_reason()}) -> Info.
-checked_discriminator({ok, Info}) -> Info;
-checked_discriminator({error, Reason}) -> erlang:error({invalid_discriminator, Reason}).
 
 -spec union_with_missing(
     json_schema_object(), [spectra:sp_type()], spectra:sp_config(), schema_state()

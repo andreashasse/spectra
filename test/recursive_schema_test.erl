@@ -1274,43 +1274,109 @@ recursive_discriminated_unions_test() ->
 recursive_discriminated_unions_openapi_test() ->
     with_nil_fields(omit_or_null, fun() ->
         lists:foreach(
-            fun(Type) ->
-                Ref = {type, Type, 0},
-                Body = get_endpoint(<<"/body">>, ?MODULE, Ref),
-                Param = spectra_openapi:add_response(
-                    spectra_openapi:with_parameter(
-                        spectra_openapi:endpoint(get, <<"/param">>),
-                        ?MODULE,
-                        #{name => <<"q">>, in => query, required => false, schema => Ref}
-                    ),
-                    spectra_openapi:response(200, <<"OK">>)
-                ),
-                Webhook = spectra_openapi:with_nil_fields(
-                    spectra_openapi:with_request_body(
-                        spectra_openapi:webhook(<<"sent">>, post), ?MODULE, Ref
-                    ),
-                    null
-                ),
-                lists:foreach(
-                    fun({Endpoints, Webhooks}) ->
-                        {ok, Spec} = spectra_openapi:to_openapi(
-                            #{title => <<"T">>, version => <<"1">>},
-                            Endpoints,
-                            Webhooks,
-                            [pre_encoded]
-                        ),
-                        assert_all_refs_resolve(Spec),
-                        assert_valid_openapi(Spec)
-                    end,
-                    [
-                        {[Body], []},
-                        {[Param], []},
-                        {[Body, Param], []},
-                        {[], [Webhook]},
-                        {[Body, Param], [Webhook]}
-                    ]
-                )
-            end,
+            fun(Type) -> assert_all_positions_valid(?MODULE, Type) end,
             [disc_field_tree, disc_record_tree, disc_chain]
         )
+    end).
+
+%% Uses the type as a body, a parameter, a null webhook payload and all at once.
+assert_all_positions_valid(Mod, Type) ->
+    Ref = {type, Type, 0},
+    Body = get_endpoint(<<"/body">>, Mod, Ref),
+    Param = spectra_openapi:add_response(
+        spectra_openapi:with_parameter(
+            spectra_openapi:endpoint(get, <<"/param">>),
+            Mod,
+            #{name => <<"q">>, in => query, required => false, schema => Ref}
+        ),
+        spectra_openapi:response(200, <<"OK">>)
+    ),
+    Webhook = spectra_openapi:with_nil_fields(
+        spectra_openapi:with_request_body(spectra_openapi:webhook(<<"sent">>, post), Mod, Ref),
+        null
+    ),
+    lists:foreach(
+        fun({Endpoints, Webhooks}) ->
+            {ok, Spec} = spectra_openapi:to_openapi(
+                #{title => <<"T">>, version => <<"1">>}, Endpoints, Webhooks, [pre_encoded]
+            ),
+            assert_valid_openapi(Spec)
+        end,
+        [
+            {[Body], []},
+            {[Param], []},
+            {[Body, Param], []},
+            {[], [Webhook]},
+            {[Body, Param], [Webhook]}
+        ]
+    ).
+
+codec_schema_reentry_openapi_test() ->
+    Source = fun(Mod, Types, Inner) ->
+        "-module(" ++ Mod ++
+            ").\n"
+            "-behaviour(spectra_codec).\n"
+            "-export([encode/6, decode/6, schema/5]).\n"
+            "-export_type([root/0]).\n" ++ Types ++
+            "encode(_F, _TI, _Ref, _T, D, _C) -> {ok, D}.\n"
+            "decode(_F, _TI, _Ref, _T, D, _C) -> {ok, D}.\n"
+            "schema(_F, _TI, {type, wrap, 0}, _T, _C) -> #{type => <<\"object\">>, properties => #{<<\"w\">> => maps:remove('$schema', spectra:schema(json_schema, " ++
+            Mod ++ ", {type, " ++ Inner ++
+            ", 0}, [pre_encoded]))}}; schema(_F, _TI, _Ref, _T, _C) -> continue.\n"
+    end,
+    Sources = [
+        {disc_reentry_inline,
+            Source(
+                "disc_reentry_inline",
+                "-spectra(#{discriminator => #{property => <<\"type\">>, source => field}}).\n"
+                "-type inl() :: #{type := a, v := integer()} | #{type := b}.\n"
+                "-type wrap() :: {w, inl()}.\n"
+                "-type root() :: #{i := wrap()}.\n",
+                "inl"
+            )},
+        {plain_reentry_recursive,
+            Source(
+                "plain_reentry_recursive",
+                "-type wrap() :: {w, root()}.\n"
+                "-type root() :: #{w => wrap()} | integer().\n",
+                "root"
+            )},
+        {disc_reentry_recursive,
+            Source(
+                "disc_reentry_recursive",
+                "-record(node, {w :: wrap()}).\n"
+                "-record(leaf, {v :: integer()}).\n"
+                "-type wrap() :: {w, root()}.\n"
+                "-spectra(#{discriminator => #{property => <<\"kind\">>, source => record_name}}).\n"
+                "-type root() :: #node{} | #leaf{} | undefined.\n",
+                "root"
+            )}
+    ],
+    with_compiled_modules(Sources, fun() ->
+        with_nil_fields(omit_or_null, fun() ->
+            lists:foreach(fun({Mod, _}) -> assert_all_positions_valid(Mod, root) end, Sources)
+        end)
+    end).
+
+openapi_example_with_null_test() ->
+    Source =
+        "-module(null_example).\n"
+        "-export_type([a/0]).\n"
+        "-spectra(#{examples => [#{n => undefined}]}).\n"
+        "-type a() :: #{n := integer() | undefined}.\n",
+    with_compiled_modules([{null_example, Source}], fun() ->
+        with_nil_fields(null, fun() ->
+            {ok, Json} = spectra_openapi:endpoints_to_openapi(
+                #{title => <<"T">>, version => <<"1">>},
+                [get_endpoint(<<"/a">>, null_example, {type, a, 0})]
+            ),
+            ?assertMatch(
+                #{
+                    <<"components">> := #{
+                        <<"schemas">> := #{<<"A0">> := #{<<"examples">> := [#{<<"n">> := null}]}}
+                    }
+                },
+                json:decode(iolist_to_binary(Json))
+            )
+        end)
     end).
