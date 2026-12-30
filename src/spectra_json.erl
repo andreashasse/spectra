@@ -149,6 +149,8 @@ to_json(_TypeInfo, #sp_literal{value = Value}, Value, _Config) when
     is_integer(Value) orelse Value =:= []
 ->
     {ok, Value};
+to_json(TypeInfo, #sp_union{meta = #{discriminator := _}} = Type, Data, Config) ->
+    disc_to_json(TypeInfo, Type, Data, Config);
 to_json(TypeInfo, #sp_union{} = Type, Data, Config) ->
     union(fun to_json/4, TypeInfo, Type, Data, Config);
 to_json(TypeInfo, #sp_nonempty_list{} = Type, Data, Config) ->
@@ -683,6 +685,8 @@ do_from_json(_TypeInfo, #sp_literal{} = Type, Value, _Config) ->
         false ->
             {error, [sp_error:type_mismatch(Type, Value)]}
     end;
+do_from_json(TypeInfo, #sp_union{meta = #{discriminator := _}} = Type, Json, Config) ->
+    disc_from_json(TypeInfo, Type, Json, Config);
 do_from_json(TypeInfo, #sp_union{} = Type, Json, Config) ->
     union(fun do_from_json/4, TypeInfo, Type, Json, Config);
 do_from_json(
@@ -892,6 +896,311 @@ union(Fun, TypeInfo, #sp_union{types = Types} = T, Json, Config) ->
             {error, [union_error(T, Json, UnionErrors)]};
         Result ->
             Result
+    end.
+
+-spec disc_to_json(spectra:type_info(), #sp_union{}, dynamic(), spectra:sp_config()) ->
+    {ok, json:encode_value()} | {error, [spectra:error()]}.
+disc_to_json(TypeInfo, Type, Data, Config) ->
+    case resolve_discriminator(TypeInfo, Type, Config) of
+        #{
+            mode := field,
+            property := PropName,
+            missing_types := MissingTypes,
+            allowed_tags := AllowedTags,
+            encode_maps := EncodeMaps,
+            encode_records := EncodeRecords
+        } ->
+            case MissingTypes =/= [] andalso (Data =:= undefined orelse Data =:= nil) of
+                true ->
+                    try_missing_members(fun to_json/4, TypeInfo, Type, MissingTypes, Data, Config);
+                false when is_map(Data) ->
+                    disc_map_to_json(
+                        TypeInfo, Type, PropName, Data, EncodeMaps, AllowedTags, Config
+                    );
+                false when is_tuple(Data), tuple_size(Data) >= 1 ->
+                    disc_record_to_json(TypeInfo, Type, Data, EncodeRecords, Config);
+                false ->
+                    {error, [sp_error:type_mismatch(Type, Data)]}
+            end;
+        #{
+            mode := injected,
+            property := PropName,
+            missing_types := MissingTypes,
+            encode_records := EncodeRecords,
+            encode_structs := EncodeStructs
+        } ->
+            case MissingTypes =/= [] andalso (Data =:= undefined orelse Data =:= nil) of
+                true ->
+                    try_missing_members(fun to_json/4, TypeInfo, Type, MissingTypes, Data, Config);
+                false when is_tuple(Data), tuple_size(Data) >= 1 ->
+                    RecKey = {element(1, Data), tuple_size(Data)},
+                    case EncodeRecords of
+                        #{RecKey := {TagBin, Member}} ->
+                            encode_with_injected_tag(
+                                TypeInfo, Member, Data, PropName, TagBin, Config
+                            );
+                        #{} ->
+                            {error, [sp_error:type_mismatch(Type, Data)]}
+                    end;
+                false when is_map(Data) ->
+                    case Data of
+                        #{'__struct__' := StructName} ->
+                            case EncodeStructs of
+                                #{StructName := {TagBin, Member}} ->
+                                    encode_with_injected_tag(
+                                        TypeInfo, Member, Data, PropName, TagBin, Config
+                                    );
+                                #{} ->
+                                    {error, [sp_error:type_mismatch(Type, Data)]}
+                            end;
+                        #{} ->
+                            {error, [sp_error:type_mismatch(Type, Data)]}
+                    end;
+                false ->
+                    {error, [sp_error:type_mismatch(Type, Data)]}
+            end
+    end.
+
+-spec encode_with_injected_tag(
+    spectra:type_info(),
+    spectra:sp_type(),
+    dynamic(),
+    binary(),
+    binary(),
+    spectra:sp_config()
+) -> {ok, json:encode_value()} | {error, [spectra:error()]}.
+encode_with_injected_tag(TypeInfo, Member, Data, PropName, TagBin, Config) ->
+    case to_json(TypeInfo, Member, Data, Config) of
+        {ok, EncodedMap} when is_map(EncodedMap) ->
+            {ok, EncodedMap#{PropName => TagBin}};
+        {ok, Other} ->
+            erlang:error(
+                {invalid_discriminator, {member_encoded_to_non_object, PropName, Member, Other}}
+            );
+        {error, _} = Err ->
+            Err
+    end.
+
+-spec disc_map_to_json(
+    spectra:type_info(),
+    #sp_union{},
+    binary(),
+    map(),
+    #{atom() | integer() => {#{atom() => spectra:sp_type()}, [binary()]}},
+    [binary()],
+    spectra:sp_config()
+) ->
+    {ok, json:encode_value()} | {error, [spectra:error()]}.
+disc_map_to_json(_TypeInfo, Type, _PropName, Data, EncodeMaps, _AllowedTags, _Config) when
+    map_size(EncodeMaps) =:= 0
+->
+    {error, [sp_error:type_mismatch(Type, Data)]};
+disc_map_to_json(TypeInfo, Type, _PropName, Data, EncodeMaps, _AllowedTags, Config) when
+    map_size(EncodeMaps) =:= 1
+->
+    [{FieldName, {AtomToMember, FieldAllowedTags}}] = maps:to_list(EncodeMaps),
+    case Data of
+        #{FieldName := TagAtom} ->
+            case AtomToMember of
+                #{TagAtom := Member} ->
+                    to_json(TypeInfo, Member, Data, Config);
+                #{} ->
+                    {error, [
+                        sp_error:append_location(
+                            sp_error:type_mismatch(Type, TagAtom, #{
+                                allowed_values => FieldAllowedTags
+                            }),
+                            FieldName
+                        )
+                    ]}
+            end;
+        #{} ->
+            {error, [sp_error:missing_data(Type, Data, [FieldName])]}
+    end;
+disc_map_to_json(TypeInfo, Type, PropName, Data, EncodeMaps, AllowedTags, Config) ->
+    Entries = maps:to_list(EncodeMaps),
+    Matches = lists:filtermap(
+        fun({FieldName, {AtomToMember, _FieldTags}}) ->
+            case Data of
+                #{FieldName := TagAtom} ->
+                    case AtomToMember of
+                        #{TagAtom := Member} -> {true, Member};
+                        #{} -> false
+                    end;
+                #{} ->
+                    false
+            end
+        end,
+        Entries
+    ),
+    case Matches of
+        [SingleMember] ->
+            to_json(TypeInfo, SingleMember, Data, Config);
+        [_ | _] ->
+            union(fun to_json/4, TypeInfo, Type, Data, Config);
+        [] ->
+            Present = lists:filtermap(
+                fun({FieldName, {_AtomToMember, FieldTags}}) ->
+                    case Data of
+                        #{FieldName := TagVal} -> {true, {FieldName, TagVal, FieldTags}};
+                        #{} -> false
+                    end
+                end,
+                Entries
+            ),
+            case Present of
+                [] ->
+                    {error, [sp_error:missing_data(Type, Data, [PropName])]};
+                [{FieldName, TagVal, FieldAllowedTags}] ->
+                    {error, [
+                        sp_error:append_location(
+                            sp_error:type_mismatch(Type, TagVal, #{
+                                allowed_values => FieldAllowedTags
+                            }),
+                            FieldName
+                        )
+                    ]};
+                [_ | _] ->
+                    MapTagSet = lists:foldl(
+                        fun({_FN, {_A2M, FieldTags}}, Acc) ->
+                            lists:foldl(fun(T, S) -> S#{T => true} end, Acc, FieldTags)
+                        end,
+                        #{},
+                        Entries
+                    ),
+                    MapAllowedTags = [T || T <- AllowedTags, is_map_key(T, MapTagSet)],
+                    {error, [
+                        sp_error:type_mismatch(Type, Data, #{allowed_values => MapAllowedTags})
+                    ]}
+            end
+    end.
+
+-spec disc_record_to_json(
+    spectra:type_info(),
+    #sp_union{},
+    tuple(),
+    #{
+        {atom(), pos_integer()} =>
+            #{pos_integer() => {atom(), #{atom() => spectra:sp_type()}, [binary()]}}
+    },
+    spectra:sp_config()
+) ->
+    {ok, json:encode_value()} | {error, [spectra:error()]}.
+disc_record_to_json(TypeInfo, Type, Data, EncodeRecords, Config) ->
+    RecKey = {element(1, Data), tuple_size(Data)},
+    case EncodeRecords of
+        #{RecKey := IndexMap} when map_size(IndexMap) =:= 1 ->
+            [{Idx, {FieldName, AtomToMember, RecAllowedTags}}] = maps:to_list(IndexMap),
+            TagAtom = element(Idx, Data),
+            case AtomToMember of
+                #{TagAtom := Member} ->
+                    to_json(TypeInfo, Member, Data, Config);
+                #{} ->
+                    {error, [
+                        sp_error:append_location(
+                            sp_error:type_mismatch(Type, TagAtom, #{
+                                allowed_values => RecAllowedTags
+                            }),
+                            FieldName
+                        )
+                    ]}
+            end;
+        #{RecKey := IndexMap} ->
+            Entries = maps:to_list(IndexMap),
+            Matches = lists:filtermap(
+                fun({Idx, {_FieldName, AtomToMember, _RecTags}}) ->
+                    TagAtom = element(Idx, Data),
+                    case AtomToMember of
+                        #{TagAtom := Member} -> {true, Member};
+                        #{} -> false
+                    end
+                end,
+                Entries
+            ),
+            case Matches of
+                [SingleMember] ->
+                    to_json(TypeInfo, SingleMember, Data, Config);
+                [_ | _] ->
+                    union(fun to_json/4, TypeInfo, Type, Data, Config);
+                [] ->
+                    AllRecTags = lists:uniq(
+                        lists:append([Ts || {_Idx, {_FN, _A2M, Ts}} <- Entries])
+                    ),
+                    {error, [
+                        sp_error:type_mismatch(Type, Data, #{allowed_values => AllRecTags})
+                    ]}
+            end;
+        #{} ->
+            {error, [sp_error:type_mismatch(Type, Data)]}
+    end.
+
+-spec disc_from_json(spectra:type_info(), #sp_union{}, json:decode_value(), spectra:sp_config()) ->
+    {ok, dynamic()} | {error, [spectra:error()]}.
+disc_from_json(TypeInfo, Type, Json, Config) ->
+    #{
+        mode := Mode,
+        property := PropName,
+        missing_types := MissingTypes,
+        allowed_tags := AllowedTags,
+        decode_map := DecodeMap
+    } = resolve_discriminator(TypeInfo, Type, Config),
+    case
+        MissingTypes =/= [] andalso (Json =:= null orelse Json =:= undefined orelse Json =:= nil)
+    of
+        true ->
+            try_missing_members(fun do_from_json/4, TypeInfo, Type, MissingTypes, Json, Config);
+        false when is_map(Json) ->
+            case Json of
+                #{PropName := TagValue} ->
+                    case DecodeMap of
+                        #{TagValue := Member} ->
+                            MemberJson =
+                                case Mode of
+                                    field -> Json;
+                                    injected -> maps:remove(PropName, Json)
+                                end,
+                            do_from_json(TypeInfo, Member, MemberJson, Config);
+                        #{} ->
+                            {error, [
+                                sp_error:append_location(
+                                    sp_error:type_mismatch(Type, TagValue, #{
+                                        allowed_values => AllowedTags
+                                    }),
+                                    PropName
+                                )
+                            ]}
+                    end;
+                #{} ->
+                    {error, [sp_error:missing_data(Type, Json, [PropName])]}
+            end;
+        false ->
+            {error, [sp_error:type_mismatch(Type, Json)]}
+    end.
+
+-spec try_missing_members(
+    fun(
+        (spectra:type_info(), spectra:sp_type(), dynamic(), spectra:sp_config()) ->
+            {ok, dynamic()} | {error, [spectra:error()]}
+    ),
+    spectra:type_info(),
+    #sp_union{},
+    [spectra:sp_type()],
+    dynamic(),
+    spectra:sp_config()
+) ->
+    {ok, dynamic()} | {error, [spectra:error()]}.
+try_missing_members(Fun, TypeInfo, Type, MissingTypes, Value, Config) ->
+    case do_first(Fun, TypeInfo, MissingTypes, Value, Config, []) of
+        {ok, _} = Ok -> Ok;
+        {error, _} -> {error, [sp_error:type_mismatch(Type, Value)]}
+    end.
+
+-spec resolve_discriminator(spectra:type_info(), #sp_union{}, spectra:sp_config()) ->
+    spectra_discriminator:runtime_info().
+resolve_discriminator(TypeInfo, Type, Config) ->
+    case spectra_discriminator:resolve(TypeInfo, Type, Config) of
+        {ok, Info} -> Info;
+        {error, Reason} -> erlang:error({invalid_discriminator, Reason})
     end.
 
 %% A union of only literals is an enum: one mismatch listing the allowed values

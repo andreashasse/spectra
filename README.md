@@ -399,6 +399,7 @@ The `-spectra()` attribute annotates types, records, and function specs with met
 | `type_parameters` | `term()` | Passed to codec callbacks; also enables string/binary constraints (see [Type Parameters](#type-parameters)) |
 | `field_aliases` | `#{atom() \| integer() => binary()}` | Map Erlang field names to different JSON key names (see [Field Aliases with `field_aliases`](#field-aliases-with-field_aliases)) |
 | `only` | `[atom()]` | Restrict encoding, decoding, and schema to the listed field names (see [Field Filtering with `only`](#field-filtering-with-only)) |
+| `discriminator` | `#{property := binary(), source := field \| record_name \| struct_name \| #{binary() => Target}}` | Emit OpenAPI 3.1 `oneOf` + `discriminator` and dispatch JSON encode/decode directly on the tag (see [Discriminated Unions with `discriminator`](#discriminated-unions-with-discriminator)) |
 
 **Before a `-spec` declaration:**
 
@@ -539,6 +540,42 @@ With this definition:
 - **Schema**: the generated schema uses `firstName` and `lastName` as property names
 
 `field_aliases` works for both records and maps (including integer-keyed maps).
+
+## Discriminated Unions with `discriminator`
+
+Annotate a non-parameterized union type with `discriminator => #{property => Prop, source => Source}` to emit OpenAPI 3.1 `oneOf` + `discriminator` and dispatch JSON encode/decode directly on the tag value:
+
+| `source` | Members | Wire tag | OpenAPI member components |
+|---|---|---|---|
+| `field` | Maps, records, or Elixir structs with a required single non-boolean, non-`nil`/`undefined` atom literal field under `Prop` (respecting `field_aliases`) | The field's literal atom name | Reuses the member component names (`Circle0`, `Square0`) |
+| `record_name` | Erlang records (must not already define `Prop`) | `atom_to_binary(RecName, utf8)` | Separate tagged components (`Shape0Circle`, `Shape0Square`) |
+| `struct_name` | Elixir structs (must not already define `Prop`) | Snake-cased last module segment (e.g. `MyApp.CircleShape` → `<<"circle_shape">>`; existing underscores are not doubled, so `A_Ab` → `<<"a_ab">>`) | Separate tagged components (`ShapeCircleShape`) |
+| `#{<<"tag">> => Target}` | Exhaustive 1-to-1 router map for Erlang records and/or Elixir structs (`Target` is `atom()`, `{type, Name, 0}`, `{record, Name}`, `{Mod, Name}`, `{Mod, {type, Name, 0}}`, or `{Mod, {record, Name}}`) | The router map's binary key | Separate tagged components (`Shape0Circle`) |
+
+```erlang
+%% Existing literal tag field on maps/records/structs
+-type circle() :: #{type := circle, radius := number()}.
+-type square() :: #{type := square, side := number()}.
+-spectra(#{discriminator => #{property => <<"type">>, source => field}}).
+-type shape() :: circle() | square().
+
+%% Injected tag from record name (no tag field on the record)
+-record(rect, {w :: number(), h :: number()}).
+-record(dot, {x :: number(), y :: number()}).
+-spectra(#{discriminator => #{property => <<"kind">>, source => record_name}}).
+-type geom() :: #rect{} | #dot{}.
+
+%% Exhaustive router map for records and/or Elixir structs
+-spectra(#{discriminator => #{property => <<"kind">>, source => #{<<"r">> => rect, <<"d">> => dot}}}).
+-type geom_mapped() :: #rect{} | #dot{}.
+```
+
+- **OpenAPI 3.1**: emits `oneOf` with `$ref`s to the member component schemas plus `discriminator: {"propertyName": ..., "mapping": ...}`. Every non-missing member must be an unparameterized named type or record reference without alias-site `only` or `field_aliases` transforms (and not handled by a custom codec). For `record_name`, `struct_name`, and router maps, tagged member components are always separate (e.g. `Geom0Rect`) so standalone `Rect` stays untagged. Component name collisions and invalid definitions raise `badarg` from `spectra_openapi`.
+- **Parameters, headers, and standalone JSON Schema 2020-12**: `spectra:schema(json_schema, ...)` and OpenAPI parameters/response headers inline `oneOf` with no `$ref` or `discriminator` (injecting `Prop` for `record_name`, `struct_name`, and router maps). Recursive discriminated unions are supported in OpenAPI bodies, not in parameters, headers, or standalone JSON Schema.
+- **JSON encode/decode**: `spectra:decode/4` and `spectra:encode/4` dispatch directly on the tag. Injected modes (`record_name`, `struct_name`, router map) strip `Prop` before decoding the record/struct (so `unknown_fields = reject` only rejects truly unknown keys) and inject `Prop => Tag` when encoding. `pre_decoded` JSON inputs must use binary string tag values. A wrong field value reports only the selected member's error (instead of `no_match` across all branches); an unknown or non-matching tag reports `type_mismatch` with `allowed_values` at the tag field location; a missing tag reports `missing_data`.
+- **Alias transforms & codecs**: in `field` mode, applying `only` or `field_aliases` on an alias of a discriminated union crashes at runtime with `{invalid_discriminator, ...}` if the tag field is dropped or renamed. In injected modes, `field_aliases` on an alias works unless it renames a field to `Prop` (`property_collision`). Codec-backed members are rejected; a codec module without `schema/5` is treated as active and rejected, and a codec module implementing `schema/5` (including a local codec sharing a module with a discriminated union) must return `continue` for non-codec types because `schema/5` is called during discriminator resolution (including during `encode`/`decode`).
+- **Caching**: resolved discriminator metadata is cached for the duration of each top-level call in `local` mode, and persistently in `persistent_term` in `persistent` mode (invalidated by `spectra_module_types:clear/1` for the union's module, any transitive remote dependency, or any checked codec module).
+- **Nullable unions**: unions including `undefined` or `nil` (such as `circle() | square() | undefined`) decode `null` to the missing atom, encode it as `null`, and emit nullable schemas respecting `nil_fields` and `spectra_openapi:with_nil_fields/2` (`Nullable` component splitting).
 
 ## OpenAPI Spec
 

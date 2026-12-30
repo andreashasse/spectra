@@ -8,7 +8,8 @@
     types_in_forms/2,
     apply_only/2,
     apply_field_aliases/2,
-    apply_ref_meta/2
+    apply_ref_meta/2,
+    validate_discriminator_config/1
 ]).
 -ignore_xref([types_in_module_path/1, apply_only/2, apply_field_aliases/2, apply_ref_meta/2]).
 
@@ -144,8 +145,92 @@ attach_type_doc(Type, DocMap) ->
             #{} -> Type
         end,
     FinalType = apply_field_aliases(OnlyFiltered, validate_field_aliases(Aliases)),
-    CleanDocMap = maps:without([field_aliases, only, type_parameters], DocMap),
-    apply_type_parameters(spectra_type:add_doc_to_type(FinalType, CleanDocMap), DocMap).
+    WithDisc = apply_discriminator(FinalType, DocMap),
+    CleanDocMap = maps:without([field_aliases, only, type_parameters, discriminator], DocMap),
+    apply_type_parameters(spectra_type:add_doc_to_type(WithDisc, CleanDocMap), DocMap).
+
+-spec apply_discriminator(spectra:sp_type(), map()) -> spectra:sp_type().
+apply_discriminator(Type, #{discriminator := Disc}) ->
+    ValidatedDisc = validate_discriminator(Disc),
+    case Type of
+        #sp_union{} ->
+            spectra_type:update_meta(Type, #{discriminator => ValidatedDisc});
+        #sp_type_with_variables{type = #sp_union{}} ->
+            erlang:error({invalid_spectra_field, discriminator, {parameterized_union, Type}});
+        _ ->
+            erlang:error({invalid_spectra_field, discriminator, {not_a_union, Type}})
+    end;
+apply_discriminator(Type, #{}) ->
+    Type.
+
+-spec validate_discriminator(term()) -> spectra:discriminator().
+validate_discriminator(Disc) ->
+    case validate_discriminator_config(Disc) of
+        {ok, Property, Source} ->
+            #{property => Property, source => Source};
+        error ->
+            erlang:error({invalid_spectra_field, discriminator, Disc})
+    end.
+
+-spec validate_discriminator_config(term()) ->
+    {ok, binary(), spectra:discriminator_source()} | error.
+validate_discriminator_config(#{property := Property, source := Source} = Disc) when
+    map_size(Disc) =:= 2,
+    is_binary(Property),
+    byte_size(Property) > 0,
+    (Source =:= field orelse Source =:= record_name orelse Source =:= struct_name)
+->
+    {ok, Property, Source};
+validate_discriminator_config(#{property := Property, source := Source} = Disc) when
+    map_size(Disc) =:= 2,
+    is_binary(Property),
+    byte_size(Property) > 0,
+    is_map(Source),
+    map_size(Source) > 0
+->
+    case validate_discriminator_mapping(Source) of
+        {ok, ValidatedSource} -> {ok, Property, ValidatedSource};
+        error -> error
+    end;
+validate_discriminator_config(_Disc) ->
+    error.
+
+-spec validate_discriminator_mapping(map()) ->
+    {ok, #{binary() => spectra:discriminator_mapping_target()}} | error.
+validate_discriminator_mapping(Mapping) ->
+    maps:fold(
+        fun
+            (K, V, {ok, Acc}) when is_binary(K), byte_size(K) > 0 ->
+                case validate_mapping_target(V) of
+                    {ok, Target} -> {ok, Acc#{K => Target}};
+                    error -> error
+                end;
+            (_K, _V, _Acc) ->
+                error
+        end,
+        {ok, #{}},
+        Mapping
+    ).
+
+-spec validate_mapping_target(term()) -> {ok, spectra:discriminator_mapping_target()} | error.
+validate_mapping_target(V) when is_atom(V) ->
+    {ok, V};
+validate_mapping_target({type, Name, 0} = Target) when is_atom(Name) ->
+    {ok, Target};
+validate_mapping_target({record, Name} = Target) when is_atom(Name) ->
+    {ok, Target};
+validate_mapping_target({Mod, Name} = Target) when is_atom(Mod), is_atom(Name) ->
+    {ok, Target};
+validate_mapping_target({Mod, {type, Name, 0}} = Target) when
+    is_atom(Mod), is_atom(Name)
+->
+    {ok, Target};
+validate_mapping_target({Mod, {record, Name}} = Target) when
+    is_atom(Mod), is_atom(Name)
+->
+    {ok, Target};
+validate_mapping_target(_V) ->
+    error.
 
 -spec validate_only([atom()]) -> [atom()].
 validate_only(Only) when is_list(Only) ->

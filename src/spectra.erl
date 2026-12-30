@@ -31,12 +31,28 @@
     tags => [binary()]
 }.
 
+-type discriminator_mapping_target() ::
+    atom()
+    | sp_type_reference()
+    | {module(), atom()}
+    | {module(), sp_type_reference()}.
+-type discriminator_source() ::
+    field
+    | record_name
+    | struct_name
+    | #{binary() => discriminator_mapping_target()}.
+-type discriminator() :: #{
+    property := binary(),
+    source := discriminator_source()
+}.
+
 -type sp_type_meta() :: #{
     doc => type_doc(),
     name => sp_type_reference(),
     parameters => term(),
     only => [atom()],
-    field_aliases => #{atom() | integer() => binary()}
+    field_aliases => #{atom() | integer() => binary()},
+    discriminator => discriminator()
 }.
 
 -type sp_function_spec_meta() :: #{
@@ -161,6 +177,9 @@ Return type for codec `decode/4` callbacks. See `spectra_codec`.
     type_doc/0,
     function_doc/0,
     sp_type_meta/0,
+    discriminator/0,
+    discriminator_source/0,
+    discriminator_mapping_target/0,
     sp_function_spec_meta/0,
     record_field_arg/0,
     error/0,

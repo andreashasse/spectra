@@ -2,7 +2,20 @@
 
 -include("../include/spectra_internal.hrl").
 
--export([get/2, clear/1, clear_local/0, with_local_cache/2]).
+-export([
+    get/2,
+    is_persistent/2,
+    clear/1,
+    clear_epoch/0,
+    clear_local/0,
+    with_local_cache/2,
+    is_discriminator_cache_active/0,
+    get_discriminator_cache/0,
+    put_discriminator_cache/1,
+    get_persistent_discriminator/1,
+    put_persistent_discriminator/2,
+    erase_persistent_discriminator/1
+]).
 
 %% Meant to be used when doing manual testing.
 -ignore_xref([clear/1, clear_local/0]).
@@ -10,6 +23,10 @@
 -define(TYPE_INFO_FUNCTION, '__spectra_type_info__').
 -define(LOCAL_CACHE_KEY, {?MODULE, local_cache}).
 -define(LOCAL_CACHE_ACTIVE_KEY, {?MODULE, local_cache_active}).
+-define(DISC_CACHE_KEY, {spectra_discriminator, local_cache}).
+-define(DISC_CACHE_ACTIVE_KEY, {spectra_discriminator, cache_active}).
+-define(DISC_PERS_TAG, {spectra_discriminator, pers}).
+-define(CLEAR_EPOCH_KEY, {?MODULE, clear_epoch}).
 
 %% API
 
@@ -35,23 +52,79 @@ get(Module, #sp_config{module_types_cache = local}) ->
 get(Module, #sp_config{module_types_cache = none}) ->
     fetch_type_info(Module).
 
--doc "Removes the persistent cache entry for `Module`.".
+-doc "Returns `true` if `TypeInfo` is the persistently cached `type_info()` for `Module`.".
+-spec is_persistent(Module :: module(), TypeInfo :: spectra:type_info()) -> boolean().
+is_persistent(Module, TypeInfo) ->
+    persistent_term:get({?MODULE, pers_types, Module}, undefined) =:= TypeInfo.
+
+-doc "Removes the persistent cache entry for `Module` and any cached discriminators depending on it.".
 -spec clear(Module :: module()) -> ok.
 clear(Module) ->
     persistent_term:erase({?MODULE, pers_types, Module}),
+    persistent_term:put(?CLEAR_EPOCH_KEY, make_ref()),
+    lists:foreach(
+        fun
+            ({{?DISC_PERS_TAG, _} = Key, {_Info, Deps}}) when
+                is_map(Deps), is_map_key(Module, Deps)
+            ->
+                persistent_term:erase(Key);
+            (_) ->
+                ok
+        end,
+        persistent_term:get()
+    ),
+    ok.
+
+-spec clear_epoch() -> term().
+clear_epoch() ->
+    persistent_term:get(?CLEAR_EPOCH_KEY, init).
+
+-spec get_persistent_discriminator(term()) -> {ok, term()} | error.
+get_persistent_discriminator(Key) ->
+    case persistent_term:get({?DISC_PERS_TAG, Key}, undefined) of
+        undefined -> error;
+        Value -> {ok, Value}
+    end.
+
+-spec put_persistent_discriminator(term(), term()) -> ok.
+put_persistent_discriminator(Key, Value) ->
+    persistent_term:put({?DISC_PERS_TAG, Key}, Value),
+    ok.
+
+-spec erase_persistent_discriminator(term()) -> ok.
+erase_persistent_discriminator(Key) ->
+    _ = persistent_term:erase({?DISC_PERS_TAG, Key}),
     ok.
 
 -doc "Removes all local (process-dictionary) cache entries for the calling process.".
 -spec clear_local() -> ok.
 clear_local() ->
     erlang:erase(?LOCAL_CACHE_KEY),
+    erlang:erase(?DISC_CACHE_KEY),
+    ok.
+
+-spec is_discriminator_cache_active() -> boolean().
+is_discriminator_cache_active() ->
+    erlang:get(?DISC_CACHE_ACTIVE_KEY) =:= true.
+
+-spec get_discriminator_cache() -> map().
+get_discriminator_cache() ->
+    case erlang:get(?DISC_CACHE_KEY) of
+        undefined -> #{};
+        Map -> Map
+    end.
+
+-spec put_discriminator_cache(map()) -> ok.
+put_discriminator_cache(Cache) ->
+    erlang:put(?DISC_CACHE_KEY, Cache),
     ok.
 
 -doc """
 Executes `Fun` within a local-cache scope when `Config#sp_config.module_types_cache`
-is `local`.
+is `local`, and activates the per-call discriminator cache for `local` and
+`persistent` modes.
 
-Nested calls reuse the active local cache and leave cleanup to the outermost
+Nested calls reuse the active caches and leave cleanup to the outermost
 call, so re-entrant `spectra` calls (e.g. from custom codecs or
 `examples_function`) do not wipe the outer call's cache.
 """.
@@ -59,18 +132,35 @@ call, so re-entrant `spectra` calls (e.g. from custom codecs or
 with_local_cache(#sp_config{module_types_cache = local}, Fun) ->
     case erlang:get(?LOCAL_CACHE_ACTIVE_KEY) of
         true ->
-            Fun();
+            with_discriminator_cache(Fun);
         _ ->
             erlang:put(?LOCAL_CACHE_ACTIVE_KEY, true),
             try
-                Fun()
+                with_discriminator_cache(Fun)
             after
                 erlang:erase(?LOCAL_CACHE_ACTIVE_KEY),
-                clear_local()
+                erlang:erase(?LOCAL_CACHE_KEY)
             end
     end;
+with_local_cache(#sp_config{module_types_cache = persistent}, Fun) ->
+    with_discriminator_cache(Fun);
 with_local_cache(_Config, Fun) ->
     Fun().
+
+-spec with_discriminator_cache(Fun :: fun(() -> Result)) -> Result.
+with_discriminator_cache(Fun) ->
+    case erlang:get(?DISC_CACHE_ACTIVE_KEY) of
+        true ->
+            Fun();
+        _ ->
+            erlang:put(?DISC_CACHE_ACTIVE_KEY, true),
+            try
+                Fun()
+            after
+                erlang:erase(?DISC_CACHE_ACTIVE_KEY),
+                erlang:erase(?DISC_CACHE_KEY)
+            end
+    end.
 
 %% INTERNAL
 
