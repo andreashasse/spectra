@@ -972,7 +972,16 @@ disc_to_json(TypeInfo, Type, Data, Config) ->
 encode_with_injected_tag(TypeInfo, Member, Data, PropName, TagBin, Config) ->
     case to_json(TypeInfo, Member, Data, Config) of
         {ok, EncodedMap} when is_map(EncodedMap) ->
-            {ok, EncodedMap#{PropName => TagBin}};
+            case [K || K <- maps:keys(EncodedMap), key_to_binary(K) =:= PropName] of
+                [] ->
+                    {ok, EncodedMap#{PropName => TagBin}};
+                [Key | _] ->
+                    {error, [
+                        sp_error:append_location(
+                            sp_error:type_mismatch(Member, maps:get(Key, EncodedMap)), Key
+                        )
+                    ]}
+            end;
         {ok, Other} ->
             erlang:error(
                 {invalid_discriminator, {member_encoded_to_non_object, PropName, Member, Other}}
@@ -980,6 +989,12 @@ encode_with_injected_tag(TypeInfo, Member, Data, PropName, TagBin, Config) ->
         {error, _} = Err ->
             Err
     end.
+
+%% Typed map fields keep their Erlang keys until json:encode/1 runs.
+-spec key_to_binary(json:encode_value()) -> binary().
+key_to_binary(Key) when is_binary(Key) -> Key;
+key_to_binary(Key) when is_atom(Key) -> atom_to_binary(Key, utf8);
+key_to_binary(Key) when is_integer(Key) -> integer_to_binary(Key).
 
 -spec disc_map_to_json(
     spectra:type_info(),

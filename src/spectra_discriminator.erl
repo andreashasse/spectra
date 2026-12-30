@@ -141,6 +141,7 @@ resolve_cached(Mode, Property, Source, TypeInfo, Union, Config) ->
     end.
 
 -spec resolve_persistent(
+    term(),
     runtime | openapi,
     term(),
     binary(),
@@ -149,12 +150,11 @@ resolve_cached(Mode, Property, Source, TypeInfo, Union, Config) ->
     #sp_union{},
     spectra:sp_config()
 ) -> {ok, dynamic()} | {error, error_reason()}.
-resolve_persistent(Mode, Key, Property, Source, TypeInfo, Union, Config) ->
+resolve_persistent(EpochBefore, Mode, Key, Property, Source, TypeInfo, Union, Config) ->
     case spectra_module_types:get_persistent_discriminator(Key) of
         {ok, {CachedInfo, _Deps}} ->
             {ok, CachedInfo};
         error ->
-            EpochBefore = spectra_module_types:clear_epoch(),
             case compute_info(Mode, Property, Source, TypeInfo, Union, Config) of
                 {ok, Info, Deps} ->
                     case spectra_module_types:clear_epoch() of
@@ -221,12 +221,14 @@ resolve_local(Mode, Key, Property, Source, TypeInfo, Union, Config) ->
 ) -> {ok, dynamic()} | {error, error_reason()}.
 resolve_uncached(Mode, Key, Property, Source, TypeInfo, Union, Config) ->
     Mod = spectra_type_info:get_module(TypeInfo),
+    %% Read before is_persistent/2, so that a clear/1 after that check is noticed
+    Epoch = spectra_module_types:clear_epoch(),
     case
         Config#sp_config.module_types_cache =:= persistent andalso
             spectra_module_types:is_persistent(Mod, TypeInfo)
     of
         true ->
-            resolve_persistent(Mode, Key, Property, Source, TypeInfo, Union, Config);
+            resolve_persistent(Epoch, Mode, Key, Property, Source, TypeInfo, Union, Config);
         false ->
             strip_deps(compute_info(Mode, Property, Source, TypeInfo, Union, Config))
     end.

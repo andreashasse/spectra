@@ -1889,6 +1889,69 @@ without_examples(Term) when is_list(Term) ->
 without_examples(Term) ->
     Term.
 
+injected_tag_does_not_overwrite_typed_key_test() ->
+    Mods = [
+        compile_and_load(
+            "disc_typed_atom_key",
+            "-module('Elixir.DiscTyped.AtomKey').\n"
+            "-export_type([t/0]).\n"
+            "-type t() :: #{'__struct__' := 'Elixir.DiscTyped.AtomKey', atom() => integer()}.\n"
+        ),
+        compile_and_load(
+            "disc_typed_bin_key",
+            "-module('Elixir.DiscTyped.BinKey').\n"
+            "-export_type([t/0]).\n"
+            "-type t() :: #{'__struct__' := 'Elixir.DiscTyped.BinKey', binary() => integer()}.\n"
+        ),
+        compile_and_load(
+            "disc_typed_union",
+            "-module(disc_typed_union).\n"
+            "-export_type([u/0]).\n"
+            "-spectra(#{discriminator => #{property => <<\"kind\">>, source => struct_name}}).\n"
+            "-type u() :: 'Elixir.DiscTyped.AtomKey':t() | 'Elixir.DiscTyped.BinKey':t().\n"
+        )
+    ],
+    Encode = fun(Struct, Key) ->
+        spectra:encode(json, disc_typed_union, u, #{'__struct__' => Struct, Key => 3})
+    end,
+    try
+        ?assertMatch({ok, _}, Encode('Elixir.DiscTyped.AtomKey', other)),
+        ?assertMatch({ok, _}, Encode('Elixir.DiscTyped.BinKey', <<"other">>)),
+        ?assertMatch(
+            {error, [#sp_error{type = type_mismatch, location = [kind], ctx = #{value := 3}}]},
+            Encode('Elixir.DiscTyped.AtomKey', kind)
+        ),
+        ?assertMatch(
+            {error, [#sp_error{type = type_mismatch, location = [<<"kind">>], ctx = #{value := 3}}]},
+            Encode('Elixir.DiscTyped.BinKey', <<"kind">>)
+        )
+    after
+        lists:foreach(fun({M, P}) -> unload_and_delete(M, P) end, Mods)
+    end.
+
+nullable_codec_schema_with_one_of_still_gets_null_branch_test() ->
+    {CodecMod, Path} = compile_and_load(
+        "disc_one_of_codec",
+        "-module(disc_one_of_codec).\n"
+        "-export([encode/6, decode/6, schema/5]).\n"
+        "-export_type([oc/0, holder/0]).\n"
+        "-type oc() :: binary().\n"
+        "-type holder() :: #{f := oc() | undefined}.\n"
+        "encode(_F, _TI, _Ref, _T, _D, _C) -> continue.\n"
+        "decode(_F, _TI, _Ref, _T, _D, _C) -> continue.\n"
+        "schema(_F, _TI, {type, oc, 0}, _T, _C) -> #{oneOf => [#{type => <<\"null\">>}, #{type => [<<\"string\">>, <<\"null\">>]}]}; schema(_F, _TI, _Ref, _T, _C) -> continue.\n"
+    ),
+    try
+        with_env(codecs, #{{CodecMod, {type, oc, 0}} => CodecMod}, fun() ->
+            ?assertMatch(
+                #{properties := #{<<"f">> := #{anyOf := [#{oneOf := _}, #{type := <<"null">>}]}}},
+                spectra:schema(json_schema, CodecMod, holder, [pre_encoded])
+            )
+        end)
+    after
+        unload_and_delete(CodecMod, Path)
+    end.
+
 tagged_component_name_clash_raises_test() ->
     {ClashMod, Path} = compile_and_load(
         "disc_tagged_clash",

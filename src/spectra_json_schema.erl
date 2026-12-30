@@ -325,17 +325,21 @@ do_to_schema(TypeInfo, #sp_union{types = Types}, Config, Opts) ->
             #{type => <<"null">>};
         {[_ | _], [SingleType]} ->
             Schema = to_schema_for_sp_type(TypeInfo, SingleType, Config, NestedOpts),
-            case ref_already_allows_null(TypeInfo, SingleType, Config, NestedOpts) of
+            case
+                contains_ref(Schema) andalso
+                    ref_already_allows_null(TypeInfo, SingleType, Config, NestedOpts)
+            of
                 true -> Schema;
                 false -> missing_value_schema(Schema, Config)
             end;
         {[_ | _], OtherTypes} ->
             Schema = union_schema(TypeInfo, OtherTypes, Config, NestedOpts),
             case
-                lists:any(
-                    fun(T) -> ref_already_allows_null(TypeInfo, T, Config, NestedOpts) end,
-                    OtherTypes
-                )
+                contains_ref(Schema) andalso
+                    lists:any(
+                        fun(T) -> ref_already_allows_null(TypeInfo, T, Config, NestedOpts) end,
+                        OtherTypes
+                    )
             of
                 true -> Schema;
                 false -> missing_value_schema(Schema, Config)
@@ -555,6 +559,12 @@ maybe_missing_value_schema([], BaseSchema, _Config) ->
 maybe_missing_value_schema([_ | _], BaseSchema, Config) ->
     missing_value_schema(BaseSchema, Config).
 
+%% ref_already_allows_null/4 calls codecs, so it is only used on schemas with a $ref.
+-spec contains_ref(json_schema_object()) -> boolean().
+contains_ref(#{'$ref' := _}) -> true;
+contains_ref(#{anyOf := Schemas}) -> lists:any(fun contains_ref/1, Schemas);
+contains_ref(_Schema) -> false.
+
 -spec ref_already_allows_null(
     spectra:type_info(), spectra:sp_type(), spectra:sp_config(), schema_opts()
 ) -> boolean().
@@ -749,8 +759,9 @@ missing_value_schema(Schema, #sp_config{nil_fields = NilFields}) when
 list_item_schema(TypeInfo, ItemType, Config, Opts) ->
     ItemSchema = to_schema_for_sp_type(TypeInfo, ItemType, Config, Opts),
     case
-        not ref_already_allows_null(TypeInfo, ItemType, Config, Opts) andalso
-            spectra_type:can_be_missing(TypeInfo, ItemType, Config) =/= false
+        spectra_type:can_be_missing(TypeInfo, ItemType, Config) =/= false andalso
+            not (contains_ref(ItemSchema) andalso
+                ref_already_allows_null(TypeInfo, ItemType, Config, Opts))
     of
         true -> allow_null(ItemSchema);
         false -> ItemSchema
@@ -1082,7 +1093,7 @@ field_schema(TypeInfo, FieldType, {true, _}, #sp_config{nil_fields = NilFields} 
     NilFields =:= null; NilFields =:= omit_or_null
 ->
     Schema = to_schema_for_sp_type(TypeInfo, FieldType, Config, Opts),
-    case ref_already_allows_null(TypeInfo, FieldType, Config, Opts) of
+    case contains_ref(Schema) andalso ref_already_allows_null(TypeInfo, FieldType, Config, Opts) of
         true -> Schema;
         false -> allow_null(Schema)
     end;
@@ -1107,8 +1118,6 @@ allows_null(#{type := Types}) when is_list(Types) ->
 allows_null(#{enum := Values}) ->
     lists:member(null, Values);
 allows_null(#{anyOf := Schemas}) ->
-    lists:any(fun allows_null/1, Schemas);
-allows_null(#{oneOf := Schemas}) ->
     lists:any(fun allows_null/1, Schemas);
 allows_null(#{type := <<"null">>}) ->
     true;
