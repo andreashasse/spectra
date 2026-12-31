@@ -100,6 +100,14 @@ from_string(_TypeInfo, #sp_simple_type{type = NotSupported} = T, _String, _Confi
         NotSupported =:= none
 ->
     erlang:error({type_not_supported, T});
+from_string(_TypeInfo, #sp_simple_type{type = float}, String, Config) ->
+    maybe
+        {ok, Number} ?= convert_string_to_type(number, String),
+        {true, Float} ?= spectra_util:decode_float(Number, Config),
+        {ok, Float}
+    else
+        _ -> {error, [sp_error:type_mismatch(#sp_simple_type{type = float}, String)]}
+    end;
 from_string(_TypeInfo, #sp_simple_type{type = PrimaryType} = Type, String, _Config) ->
     case convert_string_to_type(PrimaryType, String) of
         {ok, Value} when
@@ -318,12 +326,12 @@ do_convert_string_to_type(integer, String) ->
     try
         {ok, list_to_integer(String)}
     catch
-        error:badarg ->
+        error:Reason when Reason =:= badarg; Reason =:= system_limit ->
             {error, [sp_error:type_mismatch(#sp_simple_type{type = integer}, String)]}
     end;
 do_convert_string_to_type(float, String) ->
     try
-        {ok, list_to_float(String)}
+        {ok, spectra_util:parse_float(String)}
     catch
         error:badarg ->
             {error, [sp_error:type_mismatch(#sp_simple_type{type = float}, String)]}

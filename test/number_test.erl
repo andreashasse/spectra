@@ -3,6 +3,7 @@
 -include_lib("eunit/include/eunit.hrl").
 
 -include("../include/spectra.hrl").
+-include("../include/spectra_internal.hrl").
 
 -compile(nowarn_unused_type).
 
@@ -17,6 +18,8 @@
 -type int_or_float() :: integer() | float().
 -type float_or_int() :: float() | integer().
 -type float_or_binary() :: float() | binary().
+-type my_number() :: number().
+-type my_integer() :: integer().
 -type float_rec_or_int_rec() :: #float_box{} | #int_box{}.
 
 %% Test function to validate number type
@@ -179,15 +182,18 @@ float_decoding_config_test_() ->
             fun default_allows_integers_and_per_call_strict_rejects/0,
             fun per_call_option_works_with_type_info/0,
             fun per_call_option_combines_with_unknown_fields/0,
-            fun per_call_invalid_float_decoding_raises_badarg/0
+            fun per_call_invalid_float_decoding_raises_badarg/0,
+            fun strings_default_allows_integers_and_per_call_strict_rejects/0
         ]),
         with_float_decoding(allow_integers, [
-            fun default_allows_integers_and_per_call_strict_rejects/0
+            fun default_allows_integers_and_per_call_strict_rejects/0,
+            fun strings_default_allows_integers_and_per_call_strict_rejects/0
         ]),
         with_float_decoding(strict, [
             fun strict_setting_rejects_integers/0,
             fun strict_setting_allows_per_call_allow_integers/0,
-            fun strict_setting_union_matches_integer_after_float/0
+            fun strict_setting_union_matches_integer_after_float/0,
+            fun strings_strict_setting_and_per_call_allow_integers/0
         ]),
         with_float_decoding(bogus, [
             fun invalid_setting_raises_invalid_config/0
@@ -272,6 +278,10 @@ invalid_setting_raises_invalid_config() ->
     ?assertError(
         {invalid_config, float_decoding, bogus},
         spectra:decode(json, ?MODULE, my_float, <<"1.0">>)
+    ),
+    ?assertError(
+        {invalid_config, float_decoding, bogus},
+        spectra:decode(string, ?MODULE, my_float, "1.0")
     ).
 
 per_call_invalid_float_decoding_raises_badarg() ->
@@ -306,3 +316,130 @@ contains(Term, Part) when is_map(Term) ->
     contains(maps:to_list(Term), Part);
 contains(_, _) ->
     false.
+
+%% float() and number() in the `binary_string` and `string` formats
+
+strings_default_allows_integers_and_per_call_strict_rejects() ->
+    Strict = [{float_decoding, strict}],
+    lists:foreach(
+        fun({Input, Float}) ->
+            assert_strings_decode({ok, Float}, my_float, Input, []),
+            assert_strings_mismatch(float, my_float, Input, Strict)
+        end,
+        [
+            {"1", 1.0},
+            {"-3", -3.0},
+            {"+3", 3.0},
+            {"0", 0.0},
+            {"9007199254740993", 9007199254740992.0}
+        ]
+    ),
+    assert_strings_decode({ok, 1.0}, float_or_int, "1", []),
+    assert_strings_decode({ok, 1}, float_or_int, "1", Strict),
+    assert_strings_decode({ok, 1}, int_or_float, "1", []),
+    assert_strings_decode({ok, 1.0}, float_or_binary, "1", []),
+    assert_strings_decode({ok, <<"1">>}, float_or_binary, "1", Strict).
+
+strings_strict_setting_and_per_call_allow_integers() ->
+    assert_strings_mismatch(float, my_float, "1", []),
+    assert_strings_decode({ok, 1.0}, my_float, "1.0", []),
+    assert_strings_decode({ok, 1}, float_or_int, "1", []),
+    assert_strings_decode({ok, 1.0}, my_float, "1", [{float_decoding, allow_integers}]).
+
+strings_exponent_without_decimal_point_test() ->
+    [
+        begin
+            assert_strings_decode({ok, Float}, Type, Input, [{float_decoding, Mode}]),
+            ?assertEqual(Float, json:decode(list_to_binary(Input)))
+        end
+     || {Input, Float} <- [
+            {"1e3", 1000.0}, {"1E-2", 0.01}, {"-1e+3", -1000.0}, {"0e0", 0.0}, {"1.5e3", 1500.0}
+        ],
+        Type <- [my_float, my_number, float_or_int, int_or_float],
+        Mode <- [allow_integers, strict]
+    ].
+
+strings_number_keeps_integers_test() ->
+    [
+        assert_strings_decode({ok, Value}, my_number, Input, [{float_decoding, Mode}])
+     || {Input, Value} <- [{"1", 1}, {"-3", -3}, {"1.0", 1.0}],
+        Mode <- [allow_integers, strict]
+    ].
+
+strings_invalid_numbers_test() ->
+    [
+        assert_strings_mismatch(float, Type, Input, [{float_decoding, Mode}])
+     || Input <- [
+            "",
+            " 1",
+            "1 ",
+            "1.",
+            ".5",
+            "abc",
+            "NaN",
+            "Infinity",
+            "0x1",
+            "1_000",
+            "e3",
+            "-e3",
+            ".e3",
+            "1.e3",
+            "1e",
+            "1e+",
+            "1e3.5",
+            "1e3e4",
+            "1e 3",
+            " 1e3",
+            "1e3 ",
+            "1+e3",
+            "1e999",
+            "-1e999",
+            "1.0e999"
+        ],
+        Type <- [my_float, my_number],
+        Mode <- [allow_integers, strict]
+    ].
+
+strings_out_of_range_integers_test() ->
+    OutsideFloatRange = "1" ++ lists:duplicate(400, $0),
+    assert_strings_mismatch(float, my_float, OutsideFloatRange, []),
+    assert_strings_mismatch(float, my_float, "-" ++ OutsideFloatRange, []),
+    assert_strings_decode(
+        {ok, list_to_integer(OutsideFloatRange)}, my_number, OutsideFloatRange, []
+    ),
+    %% More digits than the VM supports in an integer (`system_limit`).
+    OutsideIntegerRange = lists:duplicate(2_000_000, $1),
+    assert_strings_mismatch(float, my_float, OutsideIntegerRange, []),
+    assert_strings_mismatch(float, my_number, OutsideIntegerRange, []),
+    assert_strings_mismatch(integer, my_integer, OutsideIntegerRange, []).
+
+string_malformed_list_test() ->
+    [
+        ?assertMatch(
+            {error, [
+                #sp_error{type = type_mismatch, ctx = #{type := #sp_simple_type{type = float}}}
+            ]},
+            spectra:decode(string, ?MODULE, my_float, Input)
+        )
+     || Input <- [["1.0"], [$1 | $e], [$1, $e | $3], [$1, 960]]
+    ].
+
+assert_strings_decode(Expected, Type, Input, Options) ->
+    ?assertEqual(
+        Expected, spectra:decode(binary_string, ?MODULE, Type, list_to_binary(Input), Options)
+    ),
+    ?assertEqual(Expected, spectra:decode(string, ?MODULE, Type, Input, Options)).
+
+assert_strings_mismatch(ErrorType, Type, Input, Options) ->
+    [
+        ?assertMatch(
+            {error, [
+                #sp_error{
+                    type = type_mismatch,
+                    ctx = #{type := #sp_simple_type{type = ErrorType}, value := Value}
+                }
+            ]},
+            spectra:decode(Format, ?MODULE, Type, Value, Options)
+        )
+     || {Format, Value} <- [{binary_string, list_to_binary(Input)}, {string, Input}]
+    ].

@@ -3,10 +3,12 @@
 -export([
     test_abs_code/1,
     apply_args/3,
+    decode_float/2,
     fold_until_error/3,
     fold_until_error/4,
     map_until_error/2,
     normalize_type_ref/2,
+    parse_float/1,
     type_replace_vars/3,
     record_replace_vars/2,
     validate_string_params/2
@@ -48,6 +50,33 @@ not_handled_modules_test() ->
     ?assertEqual([], Errors).
 
 -endif.
+
+%% Applies the `float_decoding` setting to a decoded number.
+-spec decode_float(dynamic(), spectra:sp_config()) -> {true, float()} | false.
+decode_float(Value, _Config) when is_float(Value) ->
+    {true, Value};
+decode_float(Value, #sp_config{float_decoding = allow_integers}) when is_integer(Value) ->
+    try
+        {true, float(Value)}
+    catch
+        error:badarg ->
+            false
+    end;
+decode_float(_Value, _Config) ->
+    false.
+
+%% `list_to_float/1` that also accepts an exponent without a decimal point, as
+%% JSON does. Raises `badarg` when the string is not a float.
+-spec parse_float(string()) -> float().
+parse_float(String) ->
+    list_to_float(add_decimal_point(String)).
+
+add_decimal_point([Char | Rest]) when Char >= $0, Char =< $9; Char =:= $-; Char =:= $+ ->
+    [Char | add_decimal_point(Rest)];
+add_decimal_point([Char | Rest]) when Char =:= $e; Char =:= $E ->
+    [$., $0, $e | Rest];
+add_decimal_point(Rest) ->
+    Rest.
 
 -spec test_abs_code(module()) ->
     {ok, spectra:type_info()} | {error, {atom(), term(), erlang:stacktrace()}}.

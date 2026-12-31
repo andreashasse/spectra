@@ -115,6 +115,14 @@ from_binary_string(
         NotSupported =:= none
 ->
     erlang:error({type_not_supported, T});
+from_binary_string(_TypeInfo, #sp_simple_type{type = float}, BinaryString, _Opts, Config) ->
+    maybe
+        {ok, Number} ?= convert_binary_string_to_type(number, BinaryString),
+        {true, Float} ?= spectra_util:decode_float(Number, Config),
+        {ok, Float}
+    else
+        _ -> {error, [sp_error:type_mismatch(#sp_simple_type{type = float}, BinaryString)]}
+    end;
 from_binary_string(
     _TypeInfo, #sp_simple_type{type = PrimaryType} = Type, BinaryString, _Opts, _Config
 ) ->
@@ -369,12 +377,12 @@ do_convert_binary_string_to_type(integer, BinaryString) ->
     try
         {ok, binary_to_integer(BinaryString)}
     catch
-        error:badarg ->
+        error:Reason when Reason =:= badarg; Reason =:= system_limit ->
             {error, [sp_error:type_mismatch(#sp_simple_type{type = integer}, BinaryString)]}
     end;
 do_convert_binary_string_to_type(float, BinaryString) ->
     try
-        {ok, binary_to_float(BinaryString)}
+        {ok, spectra_util:parse_float(binary_to_list(BinaryString))}
     catch
         error:badarg ->
             {error, [sp_error:type_mismatch(#sp_simple_type{type = float}, BinaryString)]}
