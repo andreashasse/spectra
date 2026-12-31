@@ -103,12 +103,23 @@ json_union_unambiguous(Flat) ->
                 Acc andalso
                     (length(Group) =< 1 orelse
                         lists:all(fun(T) -> is_record(T, sp_literal) end, Group));
-            (Tag, _Group, Acc) when Tag =:= boolean; Tag =:= number ->
+            (number, Group, Acc) ->
+                Acc andalso number_union_unambiguous(lists:reverse(Group));
+            (boolean, _Group, Acc) ->
                 Acc
         end,
         true,
         Grouped
     ).
+
+%% With allow_integers (the default), a float branch before an integer-accepting
+%% branch decodes whole numbers as floats, breaking exact roundtrip.
+number_union_unambiguous([]) ->
+    true;
+number_union_unambiguous([#sp_simple_type{type = float} | Rest]) ->
+    lists:all(fun(T) -> T =:= #sp_simple_type{type = float} end, Rest);
+number_union_unambiguous([_ | Rest]) ->
+    number_union_unambiguous(Rest).
 
 json_wire_tag(#sp_literal{value = V}) when V =:= nil orelse V =:= undefined -> null;
 json_wire_tag(#sp_literal{value = V}) when is_boolean(V) -> boolean;
