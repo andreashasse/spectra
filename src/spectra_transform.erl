@@ -1,11 +1,14 @@
 -module(spectra_transform).
 
--export([parse_transform/2]).
--ignore_xref([parse_transform/2]).
+-export([parse_transform/2, format_error/1]).
+-ignore_xref([parse_transform/2, format_error/1]).
 
 -define(TYPE_INFO_FUNCTION, '__spectra_type_info__').
 
 -type forms() :: [erl_parse:abstract_form() | erl_parse:form_info()].
+-type error_reason() ::
+    missing_module_attribute
+    | {transform_failed, module(), error | exit | throw, term(), erlang:stacktrace()}.
 
 -doc """
 Parse transform that injects `__spectra_type_info__/0` into the module being
@@ -35,8 +38,20 @@ parse_transform(Forms, _Opts) ->
             Forms
     end.
 
+-doc """
+Formats error descriptors emitted by `parse_transform/2` for the Erlang compiler.
+""".
+-spec format_error(error_reason()) -> unicode:chardata().
+format_error(missing_module_attribute) ->
+    "missing -module() attribute";
+format_error({transform_failed, Module, Class, Reason, Stack}) ->
+    io_lib:format(
+        "spectra_transform failed for module ~tp: ~ts",
+        [Module, erl_error:format_exception(Class, Reason, Stack)]
+    ).
+
 -spec try_inject(forms(), module(), erl_anno:anno()) ->
-    {ok, forms()} | {error, erl_anno:anno(), term()}.
+    {ok, forms()} | {error, erl_anno:anno(), error_reason()}.
 try_inject(Forms, Module, Anno) ->
     try spectra_abstract_code:types_in_forms(Module, Forms) of
         TypeInfo ->

@@ -178,6 +178,7 @@ float_decoding_config_test_() ->
         with_float_decoding(unset, [
             fun default_allows_integers_and_per_call_strict_rejects/0,
             fun per_call_option_works_with_type_info/0,
+            fun per_call_option_combines_with_unknown_fields/0,
             fun per_call_invalid_float_decoding_raises_badarg/0
         ]),
         with_float_decoding(allow_integers, [
@@ -220,6 +221,21 @@ per_call_option_works_with_type_info() ->
     ?assertMatch(
         {error, [#sp_error{location = [x], type = type_mismatch, ctx = #{value := 1}}]},
         spectra:decode(json, TypeInfo, pos, <<"{\"x\":1,\"y\":2.5}">>, [{float_decoding, strict}])
+    ).
+
+per_call_option_combines_with_unknown_fields() ->
+    Options = [{float_decoding, strict}, {unknown_fields, reject}],
+    ?assertEqual(
+        {ok, #pos{x = 1.0, y = 2.5}},
+        spectra:decode(json, ?MODULE, pos, <<"{\"x\":1.0,\"y\":2.5}">>, Options)
+    ),
+    ?assertMatch(
+        {error, [#sp_error{location = [x], type = type_mismatch}]},
+        spectra:decode(json, ?MODULE, pos, <<"{\"x\":1,\"y\":2.5}">>, Options)
+    ),
+    ?assertMatch(
+        {error, [#sp_error{location = [<<"z">>], type = unknown_field}]},
+        spectra:decode(json, ?MODULE, pos, <<"{\"x\":1.0,\"y\":2.5,\"z\":1}">>, Options)
     ).
 
 strict_setting_rejects_integers() ->

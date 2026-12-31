@@ -14,6 +14,8 @@
 -type iolist4() :: maybe_improper_list(binary(), binary()).
 -type iolist5() :: maybe_improper_list(binary(), maybe_improper_list(string(), binary())).
 -type non_empty_iolist1() :: nonempty_improper_list(string(), binary()).
+-type nonempty_maybe_improper0() :: nonempty_maybe_improper_list().
+-type nonempty_maybe_improper2() :: nonempty_maybe_improper_list(string(), binary()).
 
 erl_abstract_code_parses_maybe_improper_list_types_test() ->
     TypeInfo = spectra_abstract_code:types_in_module(?MODULE),
@@ -97,6 +99,27 @@ erl_abstract_code_parses_maybe_improper_list_types_test() ->
         },
         NonEmptyIolist1Type
     ),
+    NonEmptyMaybe0Type = spectra_type_info:get_type(TypeInfo, nonempty_maybe_improper0, 0),
+    ?assertMatch(
+        #sp_nonempty_improper_list{
+            elements = #sp_simple_type{type = term},
+            tail = #sp_simple_type{type = term}
+        },
+        NonEmptyMaybe0Type
+    ),
+    NonEmptyMaybe2Type = spectra_type_info:get_type(TypeInfo, nonempty_maybe_improper2, 0),
+    ?assertMatch(
+        #sp_nonempty_improper_list{
+            elements = #sp_simple_type{type = string},
+            tail = #sp_union{
+                types = [
+                    #sp_simple_type{type = binary},
+                    #sp_literal{value = [], binary_value = <<"[]">>}
+                ]
+            }
+        },
+        NonEmptyMaybe2Type
+    ),
     ok.
 
 spectra_json_handles_maybe_improper_list_data_test() ->
@@ -134,5 +157,33 @@ spectra_json_schema_handles_nonempty_improper_list_test() ->
     ?assertError(
         {type_not_supported, _},
         spectra:schema(json_schema, ?MODULE, {type, non_empty_iolist1, 0}, [pre_encoded])
+    ),
+    ok.
+
+spectra_nonempty_maybe_improper_list_unsupported_test() ->
+    Data = ["hello", <<"world">>],
+    ?assertError(
+        {type_not_supported, _},
+        spectra:encode(json, ?MODULE, {type, nonempty_maybe_improper0, 0}, Data, [pre_encoded])
+    ),
+    ?assertError(
+        {type_not_supported, _},
+        spectra:encode(json, ?MODULE, {type, nonempty_maybe_improper2, 0}, Data, [pre_encoded])
+    ),
+    ?assertError(
+        {type_not_supported, _},
+        spectra:decode(json, ?MODULE, {type, nonempty_maybe_improper0, 0}, <<"[]">>, [pre_decoded])
+    ),
+    ?assertError(
+        {type_not_supported, _},
+        spectra:decode(json, ?MODULE, {type, nonempty_maybe_improper2, 0}, <<"[]">>, [pre_decoded])
+    ),
+    ?assertError(
+        {type_not_supported, _},
+        spectra:schema(json_schema, ?MODULE, {type, nonempty_maybe_improper0, 0}, [pre_encoded])
+    ),
+    ?assertError(
+        {type_not_supported, _},
+        spectra:schema(json_schema, ?MODULE, {type, nonempty_maybe_improper2, 0}, [pre_encoded])
     ),
     ok.

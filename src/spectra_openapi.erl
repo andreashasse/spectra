@@ -48,10 +48,19 @@
     http_status_code/0,
     openapi_metadata/0,
     openapi_spec/0,
-    openapi_webhooks/0
+    openapi_webhooks/0,
+    openapi_option/0
 ]).
 
 -define(DEFAULT_CONTENT_TYPE, <<"application/json">>).
+
+-record(openapi_state, {
+    schema_state :: spectra_json_schema:schema_state(),
+    lifted_param_docs = #{} :: #{binary() => [description | deprecated]}
+}).
+-type openapi_state() :: #openapi_state{}.
+
+-type openapi_option() :: pre_encoded | {pre_encoded, boolean()}.
 
 -type http_method() :: get | put | post | delete | options | head | patch | trace.
 %% The binary is an OpenAPI 3.1 status code range, "1XX" to "5XX".
@@ -71,25 +80,25 @@
     }.
 -type request_body_spec() ::
     #{
-        schema := spectra:sp_type_or_ref(),
+        schema := atom() | spectra:sp_type_or_ref(),
         module := module(),
         content_type => binary()
     }.
 -type response_header_input_spec() ::
     #{
         required => boolean(),
-        schema := spectra:sp_type_or_ref()
+        schema := atom() | spectra:sp_type_or_ref()
     }.
 -type response_header_spec() ::
     #{
         required => boolean(),
-        schema := spectra:sp_type_or_ref(),
+        schema := atom() | spectra:sp_type_or_ref(),
         module := module()
     }.
 -type response_spec() ::
     #{
         description := binary(),
-        schema => spectra:sp_type_or_ref(),
+        schema => atom() | spectra:sp_type_or_ref(),
         module => module(),
         status_code => http_status_code(),
         content_type => binary(),
@@ -100,7 +109,7 @@
         name := binary(),
         in := parameter_location(),
         required := boolean(),
-        schema := spectra:sp_type_or_ref(),
+        schema := atom() | spectra:sp_type_or_ref(),
         module := module()
     }.
 %% The map passed by the caller to with_parameter/3 — module is added by the function.
@@ -109,7 +118,7 @@
         name := binary(),
         in := parameter_location(),
         required := boolean(),
-        schema := spectra:sp_type_or_ref()
+        schema := atom() | spectra:sp_type_or_ref()
     }.
 -type openapi_server() :: #{url := binary(), description => binary()}.
 -type openapi_contact() :: #{name => binary(), url => binary(), email => binary()}.
@@ -369,7 +378,7 @@ Response builder map with status code and description
 -spec response(StatusCode :: http_status_code(), Description :: binary()) ->
     response_spec().
 response(StatusCode, Description) when
-    (is_integer(StatusCode) orelse
+    ((is_integer(StatusCode) andalso StatusCode >= 100 andalso StatusCode =< 599) orelse
         StatusCode =:= <<"1XX">> orelse
         StatusCode =:= <<"2XX">> orelse
         StatusCode =:= <<"3XX">> orelse
@@ -428,14 +437,14 @@ Updated response builder with body schema added
         #{
             "Module" => "Module containing the type definition",
             "Response" => "Response builder created with response/2",
-            "Schema" => "Schema reference or direct type (spectra:sp_type_or_ref())"
+            "Schema" => "Schema reference or direct type (atom() | spectra:sp_type_or_ref())"
         }
 }.
 
 -spec response_with_body(
     Response :: response_spec(),
     Module :: module(),
-    Schema :: spectra:sp_type_or_ref()
+    Schema :: atom() | spectra:sp_type_or_ref()
 ) ->
     response_spec().
 response_with_body(Response, Module, Schema) when
@@ -459,14 +468,14 @@ Updated response builder with body schema and content type added
                 "Content type for the response body (e.g., \"application/json\", \"application/xml\")",
             "Module" => "Module containing the type definition",
             "Response" => "Response builder created with response/2",
-            "Schema" => "Schema reference or direct type (spectra:sp_type_or_ref())"
+            "Schema" => "Schema reference or direct type (atom() | spectra:sp_type_or_ref())"
         }
 }.
 
 -spec response_with_body(
     Response :: response_spec(),
     Module :: module(),
-    Schema :: spectra:sp_type_or_ref(),
+    Schema :: atom() | spectra:sp_type_or_ref(),
     ContentType :: binary()
 ) ->
     response_spec().
@@ -551,14 +560,14 @@ Updated endpoint map with request body set
         #{
             "Endpoint" => "Endpoint or webhook map to add the request body to",
             "Module" => "Module containing the type definition",
-            "Schema" => "Schema reference or direct type (spectra:sp_type_or_ref())"
+            "Schema" => "Schema reference or direct type (atom() | spectra:sp_type_or_ref())"
         }
 }.
 
 -spec with_request_body(
     Endpoint :: endpoint_spec() | webhook_spec(),
     Module :: module(),
-    Schema :: spectra:sp_type_or_ref()
+    Schema :: atom() | spectra:sp_type_or_ref()
 ) ->
     endpoint_spec() | webhook_spec().
 with_request_body(Endpoint, Module, Schema) when
@@ -599,14 +608,14 @@ Updated endpoint map with request body set
                 "Must be a binary — passing a map will cause a function_clause error.",
             "Endpoint" => "Endpoint or webhook map to add the request body to",
             "Module" => "Module containing the type definition",
-            "Schema" => "Schema reference or direct type (spectra:sp_type_or_ref())"
+            "Schema" => "Schema reference or direct type (atom() | spectra:sp_type_or_ref())"
         }
 }.
 
 -spec with_request_body(
     Endpoint :: endpoint_spec() | webhook_spec(),
     Module :: module(),
-    Schema :: spectra:sp_type_or_ref(),
+    Schema :: atom() | spectra:sp_type_or_ref(),
     ContentType :: binary()
 ) ->
     endpoint_spec() | webhook_spec().
@@ -626,7 +635,7 @@ The parameter spec should be a map with these keys:
 - name: Parameter name (binary, required)
 - in: Parameter location (path | query | header | cookie, required)
 - required: Whether the parameter is required (boolean, required)
-- schema: Schema reference or direct type (spectra:sp_type_or_ref(), required)
+- schema: Schema reference or direct type (atom() | spectra:sp_type_or_ref(), required)
 
 `description` and `deprecated` are sourced automatically from the `-spectra()` annotation
 on the schema type and should not be included in the parameter spec.
@@ -663,7 +672,7 @@ with_parameter(Endpoint, Module, #{name := Name} = ParameterSpec) when
     ok = check_parameter_location(Endpoint, ParameterSpec),
     Parameters = maps:get(parameters, Endpoint, []),
     ParameterWithModule = ParameterSpec#{module => Module},
-    Endpoint#{parameters => [ParameterWithModule | Parameters]}.
+    Endpoint#{parameters => Parameters ++ [ParameterWithModule]}.
 
 -doc """
 Makes the webhook payload write every missing value as `null`.
@@ -733,6 +742,27 @@ format_cause({webhook_nil_fields, {name_clash, SchemaName}}) ->
             "but another type already has that name",
             [SchemaName]
         )
+    };
+format_cause({schema_name_clash, SchemaName, {Mod1, Ref1}, {Mod2, Ref2}}) ->
+    #{
+        general => io_lib:format(
+            "schema name ~ts is used by both ~tp:~tp and ~tp:~tp",
+            [SchemaName, Mod1, Ref1, Mod2, Ref2]
+        )
+    };
+format_cause({duplicate_operation, endpoint, Path, Method}) when is_atom(Method) ->
+    #{
+        general => io_lib:format(
+            "duplicate endpoint operation for ~ts ~ts",
+            [string:uppercase(atom_to_list(Method)), Path]
+        )
+    };
+format_cause({duplicate_operation, webhook, Name, Method}) when is_atom(Method) ->
+    #{
+        general => io_lib:format(
+            "duplicate webhook operation for ~ts ~ts",
+            [string:uppercase(atom_to_list(Method)), Name]
+        )
     }.
 
 %% Webhooks are told apart from endpoints by their name key.
@@ -777,7 +807,7 @@ endpoints_to_openapi(MetaData, Endpoints) ->
 -spec endpoints_to_openapi(
     MetaData :: openapi_metadata(),
     Endpoints :: [endpoint_spec()],
-    Options :: [spectra:schema_option()]
+    Options :: [openapi_option()]
 ) ->
     {ok, json:encode_value() | iodata()} | {error, [spectra:error()]}.
 endpoints_to_openapi(MetaData, Endpoints, Options) when is_list(Endpoints) ->
@@ -815,7 +845,7 @@ or `security => []` to opt it out entirely.
     MetaData :: openapi_metadata(),
     Endpoints :: [endpoint_spec()],
     Webhooks :: [webhook_spec()],
-    Options :: [spectra:schema_option()]
+    Options :: [openapi_option()]
 ) ->
     {ok, json:encode_value() | iodata()} | {error, [spectra:error()]}.
 to_openapi(MetaData, Endpoints, Webhooks, Options) when
@@ -823,21 +853,42 @@ to_openapi(MetaData, Endpoints, Webhooks, Options) when
 ->
     Config = spectra:get_config(),
     ok = check_webhook_nil_fields(Webhooks, Config),
-    try
+    spectra_module_types:with_local_cache(Config, fun() ->
         {ValueRefs, NullRefs, ParameterRefs} = collect_schema_refs(Endpoints ++ Webhooks, Config),
         MixedRefs = [Ref || Ref <- NullRefs, lists:member(Ref, ValueRefs)],
-        Paths = generate_path_items(group_by(path, Endpoints), MixedRefs, Config),
-        WebhookItems = generate_path_items(group_by(name, Webhooks), MixedRefs, Config),
-        ComponentsResult = add_security_schemes(
-            generate_components(
-                ValueRefs,
-                NullRefs -- MixedRefs,
-                MixedRefs,
-                ParameterRefs -- (ValueRefs ++ NullRefs),
-                Config
-            ),
-            MetaData
+        NullOnlyRefs = NullRefs -- MixedRefs,
+        ParameterOnlyRefs = ParameterRefs -- (ValueRefs ++ NullRefs),
+        State0 = init_schema_state(ValueRefs, NullOnlyRefs, MixedRefs, ParameterOnlyRefs, Config),
+        OState0 = #openapi_state{schema_state = State0},
+        {Paths0, OState1} = generate_path_items(
+            endpoint, group_by(path, Endpoints), MixedRefs, Config, OState0
         ),
+        {WebhookItems0, OState2} = generate_path_items(
+            webhook, group_by(name, Webhooks), MixedRefs, Config, OState1
+        ),
+        {BodySchemas, TopLevelSchemas, AllSchemas0, State3} = generate_components(
+            ValueRefs,
+            NullOnlyRefs,
+            MixedRefs,
+            ParameterOnlyRefs,
+            Config,
+            OState2#openapi_state.schema_state
+        ),
+        {Paths, WebhookItems, AllSchemas1, LiftedDocs} = dedup_param_aux_defs(
+            Paths0,
+            WebhookItems0,
+            AllSchemas0,
+            TopLevelSchemas,
+            OState2#openapi_state.lifted_param_docs,
+            spectra_json_schema:get_ref_names(State3)
+        ),
+        AllSchemas2 = strip_lifted_param_docs(AllSchemas1, BodySchemas, LiftedDocs),
+        ComponentsBase =
+            case map_size(AllSchemas2) > 0 of
+                true -> #{schemas => AllSchemas2};
+                false -> #{}
+            end,
+        ComponentsResult = add_security_schemes(ComponentsBase, MetaData),
         BaseInfo = #{title => maps:get(title, MetaData), version => maps:get(version, MetaData)},
         Info = lists:foldl(
             fun({MetaKey, InfoKey}, Acc) ->
@@ -866,9 +917,7 @@ to_openapi(MetaData, Endpoints, Webhooks, Options) when
         WithServers = copy_if_present(servers, MetaData, WithWebhooks),
         OpenAPISpec = copy_if_present(security, MetaData, WithServers),
         spectra:encode(json, ?MODULE, {type, openapi_spec, 0}, OpenAPISpec, Options)
-    after
-        spectra_module_types:clear_local()
-    end.
+    end).
 
 -spec check_webhook_nil_fields([webhook_spec()], spectra:sp_config()) -> ok.
 check_webhook_nil_fields(Webhooks, #sp_config{nil_fields = omit}) ->
@@ -902,171 +951,225 @@ group_by(Key, Specs) ->
         Specs
     ).
 
+-spec init_schema_state(
+    [{module(), spectra:sp_type_reference()}],
+    [{module(), spectra:sp_type_reference()}],
+    [{module(), spectra:sp_type_reference()}],
+    [{module(), spectra:sp_type_reference()}],
+    spectra:sp_config()
+) ->
+    spectra_json_schema:schema_state().
+init_schema_state(ValueRefs, NullOnlyRefs, MixedRefs, ParameterOnlyRefs, Config) ->
+    PlainEntries =
+        [{Ref, Config} || Ref <- ValueRefs] ++
+            [{Ref, null_config(Config)} || Ref <- NullOnlyRefs],
+    {ComponentNames0, UsedNames0} = lists:foldl(
+        fun({{Module, TypeRef}, RefConfig}, {Names, Used}) ->
+            SchemaName = spectra_json_schema:schema_def_name(Module, TypeRef),
+            DefKey = {{Module, TypeRef, [], #{}}, spectra_json_schema:config_key(RefConfig)},
+            {Names#{DefKey => SchemaName}, Used#{SchemaName => true}}
+        end,
+        {#{}, #{}},
+        PlainEntries
+    ),
+    {ComponentNames1, UsedNames1} = lists:foldl(
+        fun({Module, TypeRef} = Ref, Acc) ->
+            SchemaName = nullable_component_name(
+                spectra_json_schema:schema_def_name(Module, TypeRef)
+            ),
+            register_component_name(SchemaName, Ref, null_config(Config), Acc)
+        end,
+        {ComponentNames0, UsedNames0},
+        MixedRefs
+    ),
+    {ComponentNames2, UsedNames2} = lists:foldl(
+        fun({Module, TypeRef} = Ref, Acc) ->
+            SchemaName = spectra_json_schema:schema_def_name(Module, TypeRef),
+            register_component_name(SchemaName, Ref, parameter_config(Config), Acc)
+        end,
+        {ComponentNames1, UsedNames1},
+        ParameterOnlyRefs
+    ),
+    spectra_json_schema:new_state(<<"#/components/schemas/">>, ComponentNames2, UsedNames2).
+
+-spec register_component_name(
+    binary(),
+    {module(), spectra:sp_type_reference()},
+    spectra:sp_config(),
+    {#{spectra_json_schema:def_key() => binary()}, #{binary() => true}}
+) ->
+    {#{spectra_json_schema:def_key() => binary()}, #{binary() => true}}.
+register_component_name(SchemaName, {Module, TypeRef}, RefConfig, {Names, Used}) ->
+    case maps:is_key(SchemaName, Used) of
+        true ->
+            {Names, Used};
+        false ->
+            DefKey = {{Module, TypeRef, [], #{}}, spectra_json_schema:config_key(RefConfig)},
+            {Names#{DefKey => SchemaName}, Used#{SchemaName => true}}
+    end.
+
 -spec generate_path_items(
+    endpoint | webhook,
     #{binary() => [endpoint_spec() | webhook_spec()]},
     [{module(), spectra:sp_type_reference()}],
-    spectra:sp_config()
+    spectra:sp_config(),
+    openapi_state()
 ) ->
-    #{binary() => path_operations()}.
-generate_path_items(Groups, MixedRefs, Config) ->
-    maps:map(fun(_Key, Specs) -> generate_path_operations(Specs, MixedRefs, Config) end, Groups).
+    {#{binary() => path_operations()}, openapi_state()}.
+generate_path_items(Kind, Groups, MixedRefs, Config, State) ->
+    lists:foldl(
+        fun({Key, Specs}, {Acc, St}) ->
+            {Ops, St1} = generate_path_operations(Kind, Key, Specs, MixedRefs, Config, St),
+            {Acc#{Key => Ops}, St1}
+        end,
+        {#{}, State},
+        lists:sort(maps:to_list(Groups))
+    ).
 
 -spec generate_path_operations(
+    endpoint | webhook,
+    binary(),
     [endpoint_spec() | webhook_spec()],
     [{module(), spectra:sp_type_reference()}],
-    spectra:sp_config()
+    spectra:sp_config(),
+    openapi_state()
 ) ->
-    path_operations().
-generate_path_operations(Endpoints, MixedRefs, Config) ->
+    {path_operations(), openapi_state()}.
+generate_path_operations(Kind, Key, Endpoints, MixedRefs, Config, State) ->
     lists:foldl(
-        fun(#{method := Method} = Endpoint, Acc) ->
-            Operation = generate_operation(Endpoint, MixedRefs, Config),
-            Acc#{Method => Operation}
+        fun(#{method := Method} = Endpoint, {Acc, St}) ->
+            case maps:is_key(Method, Acc) of
+                true ->
+                    raise_badarg({duplicate_operation, Kind, Key, Method});
+                false ->
+                    {Operation, St1} = generate_operation(Endpoint, MixedRefs, Config, St),
+                    {Acc#{Method => Operation}, St1}
+            end
         end,
-        #{},
+        {#{}, State},
         Endpoints
     ).
 
 -spec generate_operation(
     endpoint_spec() | webhook_spec(),
     [{module(), spectra:sp_type_reference()}],
-    spectra:sp_config()
+    spectra:sp_config(),
+    openapi_state()
 ) ->
-    openapi_operation().
-generate_operation(Endpoint, MixedRefs, Config) ->
+    {openapi_operation(), openapi_state()}.
+generate_operation(Endpoint, MixedRefs, Config, State0) ->
     %% Start with documentation if present
     Operation = maps:get(doc, Endpoint, #{}),
 
     %% Add responses
     Responses = maps:get(responses, Endpoint, #{}),
-    OperationWithResponses =
+    {OperationWithResponses, State1} =
         case maps:size(Responses) > 0 of
             true ->
-                OpenAPIResponses =
-                    maps:map(
-                        fun(_StatusCode, ResponseSpec) ->
-                            generate_response(ResponseSpec, Config)
+                {OpenAPIResponsesBinary, StRes} =
+                    lists:foldl(
+                        fun({K, ResponseSpec}, {NewAcc, St}) ->
+                            {Resp, St1} = generate_response(ResponseSpec, Config, St),
+                            KeyBin =
+                                case K of
+                                    Int when is_integer(Int) -> integer_to_binary(Int);
+                                    Bin when is_binary(Bin) -> Bin
+                                end,
+                            {NewAcc#{KeyBin => Resp}, St1}
                         end,
-                        Responses
+                        {#{}, State0},
+                        lists:sort(maps:to_list(Responses))
                     ),
-                OpenAPIResponsesBinary =
-                    maps:fold(
-                        fun
-                            (K, V, NewAcc) when is_integer(K) ->
-                                NewAcc#{integer_to_binary(K) => V};
-                            (K, V, NewAcc) when is_binary(K) ->
-                                NewAcc#{K => V}
-                        end,
-                        #{},
-                        OpenAPIResponses
-                    ),
-                Operation#{responses => OpenAPIResponsesBinary};
+                {Operation#{responses => OpenAPIResponsesBinary}, StRes};
             false ->
-                Operation
+                {Operation, State0}
         end,
 
-    OperationWithBody =
+    {OperationWithBody, State2} =
         case maps:get(request_body, Endpoint, undefined) of
             undefined ->
-                OperationWithResponses;
+                {OperationWithResponses, State1};
             RequestBodyRef ->
-                RequestBody =
+                {RequestBody, StBody} =
                     case null_payload(Endpoint, Config) of
                         true ->
-                            generate_request_body(RequestBodyRef, MixedRefs, null_config(Config));
+                            generate_request_body(
+                                RequestBodyRef, MixedRefs, null_config(Config), State1
+                            );
                         false ->
-                            generate_request_body(RequestBodyRef, [], Config)
+                            generate_request_body(RequestBodyRef, [], Config, State1)
                     end,
-                OperationWithResponses#{requestBody => RequestBody}
+                {OperationWithResponses#{requestBody => RequestBody}, StBody}
         end,
 
     Parameters = maps:get(parameters, Endpoint, []),
     case Parameters of
         [] ->
-            OperationWithBody;
+            {OperationWithBody, State2};
         _ ->
-            OpenAPIParameters = lists:map(fun(P) -> generate_parameter(P, Config) end, Parameters),
-            OperationWithBody#{parameters => OpenAPIParameters}
+            {OpenAPIParameters, State3} = lists:mapfoldl(
+                fun(P, St) -> generate_parameter(P, Config, St) end,
+                State2,
+                Parameters
+            ),
+            {OperationWithBody#{parameters => OpenAPIParameters}, State3}
     end.
 
--spec generate_response(response_spec(), spectra:sp_config()) -> openapi_response().
-generate_response(#{description := Description} = ResponseSpec, Config) when
+-spec generate_response(
+    response_spec(), spectra:sp_config(), openapi_state()
+) ->
+    {openapi_response(), openapi_state()}.
+generate_response(#{description := Description} = ResponseSpec, Config, State0) when
     is_binary(Description)
 ->
     %% Build base response with optional content
-    BaseResponse =
+    {BaseResponse, State1} =
         case
             {maps:get(schema, ResponseSpec, undefined), maps:get(module, ResponseSpec, undefined)}
         of
             {undefined, _} ->
                 %% No schema means header-only response (no content)
-                #{description => Description};
+                {#{description => Description}, State0};
             {_, undefined} ->
                 %% Schema without module should not happen, but handle defensively
-                #{description => Description};
+                {#{description => Description}, State0};
             {#sp_literal{value = NilValue}, _Module} when
                 NilValue =:= nil orelse NilValue =:= undefined
             ->
-                #{description => Description};
+                {#{description => Description}, State0};
             {Schema, Module} ->
                 ModuleTypeInfo = spectra_module_types:get(
                     Module, Config
                 ),
                 NormalizedSchema = spectra_util:normalize_type_ref(ModuleTypeInfo, Schema),
-                SchemaContent =
-                    case NormalizedSchema of
-                        {type, Name, Arity} ->
-                            SchemaName = schema_component_name(Module, {type, Name, Arity}),
-                            #{'$ref' => <<"#/components/schemas/", SchemaName/binary>>};
-                        {record, Name} ->
-                            SchemaName = schema_component_name(Module, {record, Name}),
-                            #{'$ref' => <<"#/components/schemas/", SchemaName/binary>>};
-                        #sp_list{
-                            type = #sp_remote_type{
-                                mfargs = {ItemMod, ItemName, _}, arity = ItemArity
-                            }
-                        } ->
-                            ItemSchemaName = schema_component_name(
-                                ItemMod, {type, ItemName, ItemArity}
-                            ),
-                            #{
-                                type => <<"array">>,
-                                items =>
-                                    #{
-                                        '$ref' =>
-                                            <<"#/components/schemas/", ItemSchemaName/binary>>
-                                    }
-                            };
-                        #sp_remote_type{mfargs = {RemoteMod, RemoteName, _}, arity = RemoteArity} ->
-                            SchemaName = schema_component_name(
-                                RemoteMod, {type, RemoteName, RemoteArity}
-                            ),
-                            #{'$ref' => <<"#/components/schemas/", SchemaName/binary>>};
-                        DirectType ->
-                            InlineSchema =
-                                spectra_json_schema:to_schema(ModuleTypeInfo, DirectType, Config),
-                            maps:remove('$schema', InlineSchema)
-                    end,
+                {SchemaContent, St1} = body_schema_content(
+                    Module, ModuleTypeInfo, NormalizedSchema, [], Config, State0
+                ),
                 ContentType = maps:get(content_type, ResponseSpec, ?DEFAULT_CONTENT_TYPE),
-                #{
-                    description => Description,
-                    content => #{ContentType => #{schema => SchemaContent}}
+                {
+                    #{
+                        description => Description,
+                        content => #{ContentType => #{schema => SchemaContent}}
+                    },
+                    St1
                 }
         end,
 
     %% Add headers if present
     case maps:get(headers, ResponseSpec, #{}) of
         HeadersSpec when map_size(HeadersSpec) =:= 0 ->
-            BaseResponse;
+            {BaseResponse, State1};
         HeadersSpec ->
-            GeneratedHeaders =
-                maps:map(
-                    fun(_HeaderName, HeaderSpec) ->
-                        generate_response_header(HeaderSpec, Config)
+            {GeneratedHeaders, State2} =
+                lists:foldl(
+                    fun({HeaderName, HeaderSpec}, {Acc, St}) ->
+                        {Header, StH} = generate_response_header(HeaderSpec, Config, St),
+                        {Acc#{HeaderName => Header}, StH}
                     end,
-                    HeadersSpec
+                    {#{}, State1},
+                    lists:sort(maps:to_list(HeadersSpec))
                 ),
-            BaseResponse#{headers => GeneratedHeaders}
+            {BaseResponse#{headers => GeneratedHeaders}, State2}
     end.
 
 -spec copy_if_present(atom(), map(), map()) -> map().
@@ -1083,52 +1186,93 @@ add_security_schemes(Components, MetaData) ->
         SecuritySchemes -> Components#{securitySchemes => SecuritySchemes}
     end.
 
--spec generate_response_header(response_header_spec(), spectra:sp_config()) -> openapi_header().
-generate_response_header(#{schema := Schema, module := Module} = HeaderSpec, Config) ->
+-spec generate_response_header(
+    response_header_spec(), spectra:sp_config(), openapi_state()
+) ->
+    {openapi_header(), openapi_state()}.
+generate_response_header(#{schema := Schema, module := Module} = HeaderSpec, Config, State) ->
     ModuleTypeInfo = spectra_module_types:get(Module, Config),
     NormalizedSchema = spectra_util:normalize_type_ref(ModuleTypeInfo, Schema),
-    {Doc, OpenApiSchema} = lift_doc(ModuleTypeInfo, NormalizedSchema, parameter_config(Config)),
+    {Doc, OpenApiSchema, State1} = lift_doc(
+        ModuleTypeInfo, NormalizedSchema, parameter_config(Config), State
+    ),
     Base = Doc#{schema => OpenApiSchema},
-    copy_if_present(required, HeaderSpec, Base).
+    {copy_if_present(required, HeaderSpec, Base), State1}.
 
 %% A ref in MixedRefs points to the Nullable copy of its component.
 -spec generate_request_body(
-    request_body_spec(), [{module(), spectra:sp_type_reference()}], spectra:sp_config()
-) -> openapi_request_body().
+    request_body_spec(),
+    [{module(), spectra:sp_type_reference()}],
+    spectra:sp_config(),
+    openapi_state()
+) ->
+    {openapi_request_body(), openapi_state()}.
 generate_request_body(
-    #{schema := Schema, module := Module} = RequestBodySpec, MixedRefs, Config
+    #{schema := Schema, module := Module} = RequestBodySpec, MixedRefs, Config, State
 ) ->
     ModuleTypeInfo = spectra_module_types:get(Module, Config),
     NormalizedSchema = spectra_util:normalize_type_ref(ModuleTypeInfo, Schema),
-    SchemaContent =
-        case NormalizedSchema of
-            {type, Name, Arity} ->
-                SchemaName = body_component_name(Module, {type, Name, Arity}, MixedRefs),
-                #{'$ref' => <<"#/components/schemas/", SchemaName/binary>>};
-            {record, Name} ->
-                SchemaName = body_component_name(Module, {record, Name}, MixedRefs),
-                #{'$ref' => <<"#/components/schemas/", SchemaName/binary>>};
-            #sp_remote_type{mfargs = {RemoteMod, RemoteName, _}, arity = RemoteArity} ->
-                SchemaName = body_component_name(
-                    RemoteMod, {type, RemoteName, RemoteArity}, MixedRefs
-                ),
-                #{'$ref' => <<"#/components/schemas/", SchemaName/binary>>};
-            DirectType ->
-                InlineSchema = spectra_json_schema:to_schema(ModuleTypeInfo, DirectType, Config),
-                OpenApiSchema = maps:remove('$schema', InlineSchema),
-                OpenApiSchema
-        end,
+    {SchemaContent, State1} = body_schema_content(
+        Module, ModuleTypeInfo, NormalizedSchema, MixedRefs, Config, State
+    ),
 
     ContentType = maps:get(content_type, RequestBodySpec, ?DEFAULT_CONTENT_TYPE),
     Doc = maps:with([description], type_doc(ModuleTypeInfo, NormalizedSchema, Config)),
     Base = Doc#{required => true, content => #{ContentType => #{schema => SchemaContent}}},
-    Base.
+    {Base, State1}.
+
+-spec body_schema_content(
+    module(),
+    spectra:type_info(),
+    spectra:sp_type_or_ref(),
+    [{module(), spectra:sp_type_reference()}],
+    spectra:sp_config(),
+    openapi_state()
+) ->
+    {openapi_schema(), openapi_state()}.
+body_schema_content(Module, _ModuleTypeInfo, {type, Name, Arity}, MixedRefs, _Config, State) ->
+    SchemaName = body_component_name(Module, {type, Name, Arity}, MixedRefs),
+    {#{'$ref' => <<"#/components/schemas/", SchemaName/binary>>}, State};
+body_schema_content(Module, _ModuleTypeInfo, {record, Name}, MixedRefs, _Config, State) ->
+    SchemaName = body_component_name(Module, {record, Name}, MixedRefs),
+    {#{'$ref' => <<"#/components/schemas/", SchemaName/binary>>}, State};
+body_schema_content(
+    _Module,
+    _ModuleTypeInfo,
+    #sp_list{type = #sp_remote_type{mfargs = {ItemMod, ItemName, []}, arity = 0}},
+    MixedRefs,
+    _Config,
+    State
+) ->
+    ItemSchemaName = body_component_name(ItemMod, {type, ItemName, 0}, MixedRefs),
+    {
+        #{
+            type => <<"array">>,
+            items => #{'$ref' => <<"#/components/schemas/", ItemSchemaName/binary>>}
+        },
+        State
+    };
+body_schema_content(
+    _Module,
+    _ModuleTypeInfo,
+    #sp_remote_type{mfargs = {RemoteMod, RemoteName, []}, arity = 0},
+    MixedRefs,
+    _Config,
+    State
+) ->
+    SchemaName = body_component_name(RemoteMod, {type, RemoteName, 0}, MixedRefs),
+    {#{'$ref' => <<"#/components/schemas/", SchemaName/binary>>}, State};
+body_schema_content(_Module, ModuleTypeInfo, DirectType, _MixedRefs, Config, State) ->
+    {InlineSchema, SchemaState1} = spectra_json_schema:to_schema_with_state(
+        ModuleTypeInfo, DirectType, Config, State#openapi_state.schema_state
+    ),
+    {maps:remove('$schema', InlineSchema), State#openapi_state{schema_state = SchemaState1}}.
 
 -spec body_component_name(
     module(), spectra:sp_type_reference(), [{module(), spectra:sp_type_reference()}]
 ) -> binary().
 body_component_name(Module, TypeRef, MixedRefs) ->
-    SchemaName = schema_component_name(Module, TypeRef),
+    SchemaName = spectra_json_schema:schema_def_name(Module, TypeRef),
     case lists:member({Module, TypeRef}, MixedRefs) of
         true -> nullable_component_name(SchemaName);
         false -> SchemaName
@@ -1138,7 +1282,8 @@ body_component_name(Module, TypeRef, MixedRefs) ->
 nullable_component_name(SchemaName) ->
     <<SchemaName/binary, "Nullable">>.
 
--spec generate_parameter(parameter_spec(), spectra:sp_config()) -> openapi_parameter().
+-spec generate_parameter(parameter_spec(), spectra:sp_config(), openapi_state()) ->
+    {openapi_parameter(), openapi_state()}.
 generate_parameter(
     #{
         name := Name,
@@ -1147,7 +1292,8 @@ generate_parameter(
         module := Module
     } =
         ParameterSpec,
-    Config
+    Config,
+    State
 ) when
     is_binary(Name)
 ->
@@ -1155,8 +1301,10 @@ generate_parameter(
     NormalizedSchema = spectra_util:normalize_type_ref(ModuleTypeInfo, Schema),
     Required = maps:get(required, ParameterSpec, false),
 
-    {Doc, OpenApiSchema} = lift_doc(ModuleTypeInfo, NormalizedSchema, parameter_config(Config)),
-    Doc#{name => Name, in => In, required => Required, schema => OpenApiSchema}.
+    {Doc, OpenApiSchema, State1} = lift_doc(
+        ModuleTypeInfo, NormalizedSchema, parameter_config(Config), State
+    ),
+    {Doc#{name => Name, in => In, required => Required, schema => OpenApiSchema}, State1}.
 
 %% A parameter or header value is never JSON null; `required: false` expresses
 %% that it can be left out.
@@ -1166,13 +1314,39 @@ parameter_config(Config) ->
 
 %% Moves description and deprecated from the type's inline schema up to the
 %% parameter or header, so the OpenAPI output does not state them twice.
--spec lift_doc(spectra:type_info(), spectra:sp_type_or_ref(), spectra:sp_config()) ->
-    {#{description => binary(), deprecated => boolean()}, spectra_json_schema:json_schema()}.
-lift_doc(ModuleTypeInfo, NormalizedSchema, Config) ->
-    InlineSchema = to_inline_schema(ModuleTypeInfo, NormalizedSchema, Config),
+-spec lift_doc(
+    spectra:type_info(),
+    spectra:sp_type_or_ref(),
+    spectra:sp_config(),
+    openapi_state()
+) ->
+    {
+        #{description => binary(), deprecated => boolean()},
+        spectra_json_schema:json_schema(),
+        openapi_state()
+    }.
+lift_doc(ModuleTypeInfo, NormalizedSchema, Config, State) ->
+    {InlineSchema, SchemaState1} = spectra_json_schema:to_inline_schema_with_state(
+        ModuleTypeInfo, NormalizedSchema, Config, State#openapi_state.schema_state
+    ),
     Doc = maps:with([description, deprecated], type_doc(ModuleTypeInfo, NormalizedSchema, Config)),
-    OpenApiSchema = maps:without(['$schema' | maps:keys(Doc)], InlineSchema),
-    {Doc, OpenApiSchema}.
+    DocKeys = maps:keys(Doc),
+    OpenApiSchema = maps:without(['$schema' | DocKeys], InlineSchema),
+    LiftedDocs1 =
+        case {OpenApiSchema, DocKeys} of
+            {#{'$ref' := <<"#/components/schemas/", CompName/binary>>}, [_ | _]} ->
+                Existing = maps:get(CompName, State#openapi_state.lifted_param_docs, []),
+                (State#openapi_state.lifted_param_docs)#{
+                    CompName => lists:usort(DocKeys ++ Existing)
+                };
+            _ ->
+                State#openapi_state.lifted_param_docs
+        end,
+    {
+        Doc,
+        OpenApiSchema,
+        State#openapi_state{schema_state = SchemaState1, lifted_param_docs = LiftedDocs1}
+    }.
 
 %% Returns the refs used by bodies, by null webhook payloads and by parameters
 %% apart: a component that only parameters use gets the parameter schema, and
@@ -1223,18 +1397,10 @@ collect_endpoint_schema_refs(
         end,
     ParameterRefs = collect_parameter_refs(Parameters, Config),
 
-    %% A list payload is written inline, so its item type gets no null copy.
-    case null_payload(Endpoint, Config) andalso not list_body(Endpoint, Config) of
+    case null_payload(Endpoint, Config) of
         true -> {ResponseRefs, RequestBodyRefs, ParameterRefs};
         false -> {ResponseRefs ++ RequestBodyRefs, [], ParameterRefs}
     end.
-
--spec list_body(endpoint_spec() | webhook_spec(), spectra:sp_config()) -> boolean().
-list_body(#{request_body := #{schema := Schema, module := Module}}, Config) ->
-    TypeInfo = spectra_module_types:get(Module, Config),
-    is_record(spectra_util:normalize_type_ref(TypeInfo, Schema), sp_list);
-list_body(_Spec, _Config) ->
-    false.
 
 -spec collect_response_refs(#{http_status_code() => response_spec()}, spectra:sp_config()) ->
     [{module(), spectra:sp_type_reference()}].
@@ -1276,7 +1442,7 @@ collect_parameter_refs(Parameters, Config) ->
         Parameters
     ).
 
--spec filter_typeref(spectra:sp_type_or_ref(), module(), spectra:sp_config()) ->
+-spec filter_typeref(atom() | spectra:sp_type_or_ref(), module(), spectra:sp_config()) ->
     {true, {module(), spectra:sp_type_reference()}} | false.
 filter_typeref(Schema, Module, Config) ->
     TypeInfo = spectra_module_types:get(Module, Config),
@@ -1286,10 +1452,10 @@ filter_typeref(Schema, Module, Config) ->
             {true, {Module, TypeRef}};
         {record, _} = TypeRef ->
             {true, {Module, TypeRef}};
-        #sp_list{type = #sp_remote_type{mfargs = {ItemMod, ItemName, _}, arity = ItemArity}} ->
-            {true, {ItemMod, {type, ItemName, ItemArity}}};
-        #sp_remote_type{mfargs = {RemoteMod, RemoteName, _}, arity = RemoteArity} ->
-            {true, {RemoteMod, {type, RemoteName, RemoteArity}}};
+        #sp_list{type = #sp_remote_type{mfargs = {ItemMod, ItemName, []}, arity = 0}} ->
+            {true, {ItemMod, {type, ItemName, 0}}};
+        #sp_remote_type{mfargs = {RemoteMod, RemoteName, []}, arity = 0} ->
+            {true, {RemoteMod, {type, RemoteName, 0}}};
         _ ->
             false
     end.
@@ -1301,114 +1467,327 @@ filter_typeref(Schema, Module, Config) ->
     [{module(), spectra:sp_type_reference()}],
     [{module(), spectra:sp_type_reference()}],
     [{module(), spectra:sp_type_reference()}],
-    spectra:sp_config()
+    spectra:sp_config(),
+    spectra_json_schema:schema_state()
 ) ->
-    #{schemas => #{binary() => openapi_schema()}}.
-generate_components(ValueRefs, NullOnlyRefs, MixedRefs, ParameterOnlyRefs, Config) ->
-    ToSchema = fun({Module, TypeRef}, RefConfig) ->
+    {
+        #{binary() => openapi_schema()},
+        #{binary() => openapi_schema()},
+        #{binary() => openapi_schema()},
+        spectra_json_schema:schema_state()
+    }.
+generate_components(ValueRefs, NullOnlyRefs, MixedRefs, ParameterOnlyRefs, Config, State0) ->
+    ToSchema = fun({Module, TypeRef}, SchemaName, RefConfig, St) ->
         ModuleTypeInfo = spectra_module_types:get(Module, RefConfig),
-        maps:remove('$schema', to_inline_schema(ModuleTypeInfo, TypeRef, RefConfig))
+        {Schema, St1} = spectra_json_schema:to_component_schema(
+            ModuleTypeInfo, TypeRef, SchemaName, RefConfig, St
+        ),
+        {maps:remove('$schema', Schema), St1}
     end,
-    Plain = lists:foldl(
-        fun({{Module, TypeRef} = Ref, RefConfig}, Acc) ->
-            Acc#{schema_component_name(Module, TypeRef) => ToSchema(Ref, RefConfig)}
-        end,
-        #{},
-        [{Ref, Config} || Ref <- ValueRefs] ++
-            [{Ref, null_config(Config)} || Ref <- NullOnlyRefs] ++
-            [{Ref, parameter_config(Config)} || Ref <- ParameterOnlyRefs]
-    ),
-    Schemas = lists:foldl(
-        fun({Module, TypeRef} = Ref, Acc) ->
-            SchemaName = nullable_component_name(schema_component_name(Module, TypeRef)),
-            case maps:is_key(SchemaName, Acc) of
-                true -> raise_badarg({webhook_nil_fields, {name_clash, SchemaName}});
-                false -> Acc#{SchemaName => ToSchema(Ref, null_config(Config))}
+    {Plain, _Seen, State1} = lists:foldl(
+        fun({{Module, TypeRef} = Ref, RefConfig}, {Acc, Seen, St}) ->
+            SchemaName = spectra_json_schema:schema_def_name(Module, TypeRef),
+            {Schema, St1} = ToSchema(Ref, SchemaName, RefConfig, St),
+            case Seen of
+                #{SchemaName := {ExistingSchema, ExistingRef}} ->
+                    CombinedDefs = maps:merge(
+                        spectra_json_schema:get_defs(St1), Acc#{SchemaName => ExistingSchema}
+                    ),
+                    case schemas_equivalent(ExistingSchema, Schema, CombinedDefs) of
+                        true ->
+                            {Acc, Seen, St};
+                        false ->
+                            raise_badarg({schema_name_clash, SchemaName, ExistingRef, Ref})
+                    end;
+                #{} ->
+                    {
+                        Acc#{SchemaName => Schema},
+                        Seen#{SchemaName => {Schema, Ref}},
+                        St1
+                    }
             end
         end,
-        Plain,
+        {#{}, #{}, State0},
+        [{Ref, Config} || Ref <- ValueRefs] ++
+            [{Ref, null_config(Config)} || Ref <- NullOnlyRefs]
+    ),
+    {BodySchemas, State2} = lists:foldl(
+        fun({Module, TypeRef} = Ref, {Acc, St}) ->
+            SchemaName = nullable_component_name(
+                spectra_json_schema:schema_def_name(Module, TypeRef)
+            ),
+            case maps:is_key(SchemaName, Acc) of
+                true ->
+                    raise_badarg({webhook_nil_fields, {name_clash, SchemaName}});
+                false ->
+                    {Schema, St1} = ToSchema(Ref, SchemaName, null_config(Config), St),
+                    {Acc#{SchemaName => Schema}, St1}
+            end
+        end,
+        {Plain, State1},
         MixedRefs
     ),
-    case maps:size(Schemas) > 0 of
-        true ->
-            #{schemas => Schemas};
-        false ->
-            #{}
+    {TopLevelSchemas, State3} = lists:foldl(
+        fun({Module, TypeRef} = Ref, {Acc, St}) ->
+            SchemaName = spectra_json_schema:schema_def_name(Module, TypeRef),
+            case maps:is_key(SchemaName, Acc) of
+                true ->
+                    {Acc, St};
+                false ->
+                    {Schema, St1} = ToSchema(Ref, SchemaName, parameter_config(Config), St),
+                    {Acc#{SchemaName => Schema}, St1}
+            end
+        end,
+        {BodySchemas, State2},
+        ParameterOnlyRefs
+    ),
+    AllSchemas = maps:merge(spectra_json_schema:get_defs(State3), TopLevelSchemas),
+    {BodySchemas, TopLevelSchemas, AllSchemas, State3}.
+
+-spec schemas_equivalent(dynamic(), dynamic(), #{binary() => openapi_schema()}) -> boolean().
+schemas_equivalent(A, B, Defs) ->
+    schemas_equivalent(A, B, Defs, #{}).
+
+-spec schemas_equivalent(
+    dynamic(), dynamic(), #{binary() => openapi_schema()}, #{{binary(), binary()} => true}
+) ->
+    boolean().
+schemas_equivalent(A, A, _Defs, _Assumed) ->
+    true;
+schemas_equivalent(A, B, Defs, Assumed) when is_map(A), is_map(B) ->
+    case {extract_component_ref(A), extract_component_ref(B)} of
+        {{ok, KeyA, NameA}, {ok, KeyB, NameB}} ->
+            Pair = {NameA, NameB},
+            RefsEq =
+                case Assumed of
+                    #{Pair := true} ->
+                        true;
+                    #{} ->
+                        case {Defs, Defs} of
+                            {#{NameA := DefA}, #{NameB := DefB}} ->
+                                schemas_equivalent(DefA, DefB, Defs, Assumed#{Pair => true});
+                            _ ->
+                                false
+                        end
+                end,
+            RefsEq andalso
+                schemas_equivalent(maps:remove(KeyA, A), maps:remove(KeyB, B), Defs, Assumed);
+        _ ->
+            KeysA = lists:sort(maps:keys(A)),
+            KeysB = lists:sort(maps:keys(B)),
+            KeysA =:= KeysB andalso
+                lists:all(
+                    fun(K) -> schemas_equivalent(maps:get(K, A), maps:get(K, B), Defs, Assumed) end,
+                    KeysA
+                )
+    end;
+schemas_equivalent(A, B, Defs, Assumed) when is_list(A), is_list(B), length(A) =:= length(B) ->
+    lists:all(
+        fun({ElemA, ElemB}) -> schemas_equivalent(ElemA, ElemB, Defs, Assumed) end,
+        lists:zip(A, B)
+    );
+schemas_equivalent(_A, _B, _Defs, _Assumed) ->
+    false.
+
+-spec extract_component_ref(map()) -> {ok, '$ref' | binary(), binary()} | error.
+extract_component_ref(#{'$ref' := <<"#/components/schemas/", Name/binary>>}) ->
+    {ok, '$ref', Name};
+extract_component_ref(#{<<"$ref">> := <<"#/components/schemas/", Name/binary>>}) ->
+    {ok, <<"$ref">>, Name};
+extract_component_ref(_) ->
+    error.
+
+-spec dedup_param_aux_defs(
+    #{binary() => path_operations()},
+    openapi_webhooks(),
+    #{binary() => openapi_schema()},
+    #{binary() => openapi_schema()},
+    #{binary() => [description | deprecated]},
+    #{spectra_json_schema:def_key() => binary()}
+) ->
+    {
+        #{binary() => path_operations()},
+        openapi_webhooks(),
+        #{binary() => openapi_schema()},
+        #{binary() => [description | deprecated]}
+    }.
+dedup_param_aux_defs(Paths, Webhooks, AllSchemas, TopLevelSchemas, LiftedDocs, RefNames) ->
+    {RewriteMap, KeepSchemas} = maps:fold(
+        fun
+            ({RefKey, {NilFields, false, UnknownFields}}, AuxName, {RMap, Schemas}) when
+                not is_map_key(AuxName, TopLevelSchemas)
+            ->
+                case {Schemas, RefNames} of
+                    {#{AuxName := AuxSchema}, #{
+                        {RefKey, {NilFields, true, UnknownFields}} := PrimaryName
+                    }} when
+                        PrimaryName =/= AuxName
+                    ->
+                        case Schemas of
+                            #{PrimaryName := PrimarySchema} ->
+                                case schemas_equivalent(AuxSchema, PrimarySchema, Schemas) of
+                                    true ->
+                                        OldRef = <<"#/components/schemas/", AuxName/binary>>,
+                                        NewRef = <<"#/components/schemas/", PrimaryName/binary>>,
+                                        {RMap#{OldRef => NewRef}, maps:remove(AuxName, Schemas)};
+                                    false ->
+                                        {RMap, Schemas}
+                                end;
+                            #{} ->
+                                {RMap, Schemas}
+                        end;
+                    _ ->
+                        {RMap, Schemas}
+                end;
+            (_Key, _Val, Acc) ->
+                Acc
+        end,
+        {#{}, AllSchemas},
+        RefNames
+    ),
+    case map_size(RewriteMap) of
+        0 ->
+            {Paths, Webhooks, KeepSchemas, LiftedDocs};
+        _ ->
+            NewLiftedDocs = maps:fold(
+                fun(CompName, DocKeys, Acc) ->
+                    Ref = <<"#/components/schemas/", CompName/binary>>,
+                    TargetName =
+                        case RewriteMap of
+                            #{Ref := <<"#/components/schemas/", NewName/binary>>} -> NewName;
+                            #{} -> CompName
+                        end,
+                    Existing = maps:get(TargetName, Acc, []),
+                    Acc#{TargetName => lists:usort(DocKeys ++ Existing)}
+                end,
+                #{},
+                LiftedDocs
+            ),
+            {
+                spectra_json_schema:rewrite_schema_refs(Paths, RewriteMap),
+                spectra_json_schema:rewrite_schema_refs(Webhooks, RewriteMap),
+                spectra_json_schema:rewrite_schema_refs(KeepSchemas, RewriteMap),
+                NewLiftedDocs
+            }
     end.
 
--spec type_ref_to_component_name(spectra:sp_type_reference()) -> binary().
-type_ref_to_component_name({type, TypeName, Arity}) ->
-    TypeStr = atom_to_list(TypeName),
-    Words = string:split(TypeStr, "_", all),
-    PascalCase = lists:map(fun capitalize_word/1, Words),
-    ArityStr = integer_to_list(Arity),
-    iolist_to_binary([PascalCase, ArityStr]);
-type_ref_to_component_name({record, RecordName}) ->
-    TypeStr = atom_to_list(RecordName),
-    Words = string:split(TypeStr, "_", all),
-    PascalCase = lists:map(fun capitalize_word/1, Words),
-    iolist_to_binary(PascalCase).
-
-%% Use the last module segment as the schema name when the type is the
-%% idiomatic t/0, to avoid all Elixir structs colliding on "T0".
--spec schema_component_name(module(), spectra:sp_type_reference()) -> binary().
-schema_component_name(Module, {type, t, 0}) ->
-    ModuleStr = atom_to_list(Module),
-    Parts = string:split(ModuleStr, ".", all),
-    LastPart = lists:last(Parts),
-    iolist_to_binary(capitalize_word(LastPart));
-schema_component_name(_Module, TypeRef) ->
-    type_ref_to_component_name(TypeRef).
+-spec strip_lifted_param_docs(
+    #{binary() => openapi_schema()},
+    #{binary() => openapi_schema()},
+    #{binary() => [description | deprecated]}
+) ->
+    #{binary() => openapi_schema()}.
+strip_lifted_param_docs(AllSchemas, BodySchemas, LiftedDocs) ->
+    maps:fold(
+        fun(CompName, DocKeys, Acc) ->
+            case {maps:is_key(CompName, BodySchemas), Acc} of
+                {false, #{CompName := Schema}} when is_map(Schema) ->
+                    Acc#{CompName => maps:without(DocKeys, Schema)};
+                _ ->
+                    Acc
+            end
+        end,
+        AllSchemas,
+        LiftedDocs
+    ).
 
 -spec type_doc(spectra:type_info(), spectra:sp_type_or_ref(), spectra:sp_config()) ->
     spectra:type_doc().
-type_doc(TypeInfo, {type, Name, Arity}, Config) ->
-    type_doc(TypeInfo, spectra_type_info:get_type(TypeInfo, Name, Arity), Config);
-type_doc(TypeInfo, {record, Name}, Config) ->
-    type_doc(TypeInfo, spectra_type_info:get_record(TypeInfo, Name), Config);
-type_doc(TypeInfo, #sp_user_type_ref{type_name = Name, arity = Arity} = Ref, Config) ->
-    case spectra_type:get_meta(Ref) of
-        #{doc := Doc} -> maps:remove(examples_function, Doc);
-        _ -> type_doc(TypeInfo, spectra_type_info:get_type(TypeInfo, Name, Arity), Config)
-    end;
-type_doc(_TypeInfo, #sp_remote_type{mfargs = {Mod, Name, _}, arity = Arity} = Ref, Config) ->
-    case spectra_type:get_meta(Ref) of
-        #{doc := Doc} ->
-            maps:remove(examples_function, Doc);
-        _ ->
-            RemoteTypeInfo = spectra_module_types:get(Mod, Config),
-            type_doc(
-                RemoteTypeInfo, spectra_type_info:get_type(RemoteTypeInfo, Name, Arity), Config
+type_doc(TypeInfo, {type, Name, Arity} = TypeRef, Config) ->
+    Key = {spectra_type_info:get_module(TypeInfo), TypeRef},
+    sp_type_doc(
+        TypeInfo,
+        spectra_type_info:get_type(TypeInfo, Name, Arity),
+        Config,
+        #{Key => true}
+    );
+type_doc(TypeInfo, {record, Name} = TypeRef, Config) ->
+    Key = {spectra_type_info:get_module(TypeInfo), TypeRef},
+    sp_type_doc(
+        TypeInfo,
+        spectra_type_info:get_record(TypeInfo, Name),
+        Config,
+        #{Key => true}
+    );
+type_doc(TypeInfo, Type, Config) ->
+    sp_type_doc(TypeInfo, Type, Config, #{}).
+
+-spec sp_type_doc(spectra:type_info(), spectra:sp_type(), spectra:sp_config(), map()) ->
+    spectra:type_doc().
+sp_type_doc(TypeInfo, #sp_user_type_ref{type_name = Name, arity = Arity} = Ref, Config, Visited) ->
+    Module = spectra_type_info:get_module(TypeInfo),
+    Key = {Module, {type, Name, Arity}},
+    Underlying =
+        case maps:is_key(Key, Config#sp_config.codecs) orelse maps:is_key(Key, Visited) of
+            true ->
+                #{};
+            false ->
+                sp_type_doc(
+                    TypeInfo,
+                    spectra_type_info:get_type(TypeInfo, Name, Arity),
+                    Config,
+                    Visited#{Key => true}
+                )
+        end,
+    maps:merge(Underlying, own_type_doc(Ref));
+sp_type_doc(TypeInfo, #sp_rec_ref{record_name = Name} = Ref, Config, Visited) ->
+    Module = spectra_type_info:get_module(TypeInfo),
+    Key = {Module, {record, Name}},
+    Underlying =
+        case maps:is_key(Key, Config#sp_config.codecs) orelse maps:is_key(Key, Visited) of
+            true ->
+                #{};
+            false ->
+                sp_type_doc(
+                    TypeInfo,
+                    spectra_type_info:get_record(TypeInfo, Name),
+                    Config,
+                    Visited#{Key => true}
+                )
+        end,
+    maps:merge(Underlying, own_type_doc(Ref));
+sp_type_doc(
+    _TypeInfo, #sp_remote_type{mfargs = {Mod, Name, _}, arity = Arity} = Ref, Config, Visited
+) ->
+    Key = {Mod, {type, Name, Arity}},
+    Underlying =
+        case maps:is_key(Key, Config#sp_config.codecs) orelse maps:is_key(Key, Visited) of
+            true ->
+                #{};
+            false ->
+                RemoteTypeInfo = spectra_module_types:get(Mod, Config),
+                sp_type_doc(
+                    RemoteTypeInfo,
+                    spectra_type_info:get_type(RemoteTypeInfo, Name, Arity),
+                    Config,
+                    Visited#{Key => true}
+                )
+        end,
+    maps:merge(Underlying, own_type_doc(Ref));
+sp_type_doc(TypeInfo, #sp_type_with_variables{type = Inner} = Type, Config, Visited) ->
+    Underlying = sp_type_doc(TypeInfo, Inner, Config, Visited),
+    maps:merge(Underlying, own_type_doc(Type));
+sp_type_doc(TypeInfo, #sp_union{types = Types} = Union, Config, Visited) ->
+    Underlying =
+        case
+            lists:partition(
+                fun
+                    (#sp_literal{value = V}) when V =:= undefined orelse V =:= nil -> true;
+                    (_) -> false
+                end,
+                Types
             )
-    end;
-type_doc(_TypeInfo, Type, _Config) ->
+        of
+            {[_ | _], [SingleType]} -> sp_type_doc(TypeInfo, SingleType, Config, Visited);
+            _ -> #{}
+        end,
+    maps:merge(Underlying, own_type_doc(Union));
+sp_type_doc(_TypeInfo, Type, _Config, _Visited) ->
+    own_type_doc(Type).
+
+-spec own_type_doc(spectra:sp_type()) -> spectra:type_doc().
+own_type_doc(Type) ->
     case spectra_type:get_meta(Type) of
         #{doc := Doc} -> maps:remove(examples_function, Doc);
         _ -> #{}
     end.
-
-capitalize_word([]) ->
-    [];
-capitalize_word([First | Rest]) ->
-    [string:to_upper(First) | Rest].
-
--spec to_inline_schema(spectra:type_info(), spectra:sp_type_or_ref(), spectra:sp_config()) ->
-    spectra_json_schema:json_schema().
-to_inline_schema(TypeInfo, {type, Name, Arity}, Config) ->
-    Type = spectra_type_info:get_type(TypeInfo, Name, Arity),
-    TypeRef = {type, Name, Arity},
-    Module = spectra_type_info:get_module(TypeInfo),
-    case spectra_codec:try_codec_schema(json_schema, TypeInfo, Module, TypeRef, Type, Config) of
-        continue -> spectra_json_schema:to_schema(TypeInfo, Type, Config);
-        Schema -> Schema
-    end;
-to_inline_schema(TypeInfo, {record, RecordName}, Config) ->
-    Record = spectra_type_info:get_record(TypeInfo, RecordName),
-    TypeRef = {record, RecordName},
-    Module = spectra_type_info:get_module(TypeInfo),
-    case spectra_codec:try_codec_schema(json_schema, TypeInfo, Module, TypeRef, Record, Config) of
-        continue -> spectra_json_schema:to_schema(TypeInfo, Record, Config);
-        Schema -> Schema
-    end;
-to_inline_schema(TypeInfo, SpType, Config) ->
-    spectra_json_schema:to_schema(TypeInfo, SpType, Config).

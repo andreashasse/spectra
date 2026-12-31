@@ -1443,6 +1443,272 @@ documented_parameter_and_header_schema_omits_lifted_doc_test() ->
         {Expected, Expected},
         {maps:with([<<"description">>, <<"deprecated">>, <<"schema">>], Parameter), Header}
     ),
+    assert_valid_openapi(OpenAPISpec).
+
+parameter_order_preserved_test() ->
+    Params = [
+        #{name => <<"first">>, in => query, required => false, schema => user_id},
+        #{name => <<"second">>, in => query, required => false, schema => user_id},
+        #{name => <<"third">>, in => header, required => true, schema => user_id}
+    ],
+    Endpoint0 = spectra_openapi:endpoint(get, <<"/ordered">>),
+    Endpoint1 = lists:foldl(
+        fun(Param, Acc) -> spectra_openapi:with_parameter(Acc, ?MODULE, Param) end,
+        Endpoint0,
+        Params
+    ),
+    Endpoint = spectra_openapi:add_response(Endpoint1, spectra_openapi:response(200, <<"OK">>)),
+    ?assertEqual(
+        [<<"first">>, <<"second">>, <<"third">>],
+        [Name || #{name := Name} <- maps:get(parameters, Endpoint)]
+    ),
+    {ok, OpenAPISpec} =
+        spectra_openapi:endpoints_to_openapi(
+            #{title => <<"Test">>, version => <<"1.0.0">>},
+            [Endpoint],
+            [pre_encoded]
+        ),
+    #{<<"paths">> := #{<<"/ordered">> := #{<<"get">> := #{<<"parameters">> := SpecParams}}}} =
+        OpenAPISpec,
+    ?assertEqual(
+        [<<"first">>, <<"second">>, <<"third">>],
+        [Name || #{<<"name">> := Name} <- SpecParams]
+    ),
+    assert_valid_openapi(OpenAPISpec).
+
+list_of_remote_type_request_body_test() ->
+    ListType = #sp_list{type = #sp_remote_type{mfargs = {?MODULE, item, []}, arity = 0}},
+    Endpoint = spectra_openapi:add_response(
+        spectra_openapi:with_request_body(
+            spectra_openapi:endpoint(post, <<"/items">>), ?MODULE, ListType
+        ),
+        spectra_openapi:response(204, <<"No content">>)
+    ),
+    {ok, OpenAPISpec} =
+        spectra_openapi:endpoints_to_openapi(
+            #{title => <<"Test API">>, version => <<"1.0.0">>},
+            [Endpoint],
+            [pre_encoded]
+        ),
+    ?assertMatch(
+        #{
+            <<"paths">> := #{
+                <<"/items">> := #{
+                    <<"post">> := #{
+                        <<"requestBody">> := #{
+                            <<"content">> := #{
+                                <<"application/json">> := #{
+                                    <<"schema">> := #{
+                                        type := <<"array">>,
+                                        items := #{'$ref' := <<"#/components/schemas/Item0">>}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            <<"components">> := #{
+                <<"schemas">> := #{
+                    <<"Item0">> := #{
+                        type := <<"object">>,
+                        properties := #{
+                            <<"id">> := #{type := <<"integer">>},
+                            <<"label">> := #{type := <<"string">>}
+                        }
+                    }
+                }
+            }
+        },
+        OpenAPISpec
+    ),
+    assert_valid_openapi(OpenAPISpec).
+
+parameterized_remote_type_inlined_test() ->
+    IntResult = #sp_remote_type{
+        mfargs = {external_type, result_t, [#sp_simple_type{type = integer}]}, arity = 1
+    },
+    StrResult = #sp_remote_type{
+        mfargs = {external_type, result_t, [#sp_simple_type{type = string}]}, arity = 1
+    },
+    ListIntResult = #sp_list{type = IntResult},
+    Endpoint1 = spectra_openapi:add_response(
+        spectra_openapi:with_request_body(
+            spectra_openapi:endpoint(post, <<"/results">>), ?MODULE, IntResult
+        ),
+        spectra_openapi:response_with_body(
+            spectra_openapi:response(200, <<"String result">>), ?MODULE, StrResult
+        )
+    ),
+    Endpoint2 = spectra_openapi:add_response(
+        spectra_openapi:endpoint(get, <<"/results">>),
+        spectra_openapi:response_with_body(
+            spectra_openapi:response(200, <<"List of int results">>), ?MODULE, ListIntResult
+        )
+    ),
+    {ok, OpenAPISpec} =
+        spectra_openapi:endpoints_to_openapi(
+            #{title => <<"Parameterized API">>, version => <<"1.0.0">>},
+            [Endpoint1, Endpoint2],
+            [pre_encoded]
+        ),
+    ?assertMatch(
+        #{
+            <<"paths">> := #{
+                <<"/results">> := #{
+                    <<"post">> := #{
+                        <<"requestBody">> := #{
+                            <<"content">> := #{
+                                <<"application/json">> := #{
+                                    <<"schema">> := #{
+                                        type := <<"object">>,
+                                        properties := #{<<"value">> := #{type := <<"integer">>}}
+                                    }
+                                }
+                            }
+                        },
+                        <<"responses">> := #{
+                            <<"200">> := #{
+                                <<"content">> := #{
+                                    <<"application/json">> := #{
+                                        <<"schema">> := #{
+                                            type := <<"object">>,
+                                            properties := #{<<"value">> := #{type := <<"string">>}}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    <<"get">> := #{
+                        <<"responses">> := #{
+                            <<"200">> := #{
+                                <<"content">> := #{
+                                    <<"application/json">> := #{
+                                        <<"schema">> := #{
+                                            type := <<"array">>,
+                                            items := #{
+                                                type := <<"object">>,
+                                                properties := #{
+                                                    <<"value">> := #{type := <<"integer">>}
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        OpenAPISpec
+    ),
+    ?assertEqual(#{}, maps:get(<<"components">>, OpenAPISpec)),
+    assert_valid_openapi(OpenAPISpec).
+
+parameterized_remote_type_dict_codec_test() ->
+    application:set_env(spectra, codecs, #{{dict, {type, dict, 2}} => spectra_dict_codec}),
+    try
+        DictType = #sp_remote_type{
+            mfargs =
+                {dict, dict, [#sp_simple_type{type = binary}, #sp_simple_type{type = integer}]},
+            arity = 2
+        },
+        ListDictType = #sp_list{type = DictType},
+        Endpoint1 = spectra_openapi:add_response(
+            spectra_openapi:with_request_body(
+                spectra_openapi:endpoint(post, <<"/dicts">>), ?MODULE, DictType
+            ),
+            spectra_openapi:response_with_body(
+                spectra_openapi:response(200, <<"Dict">>), ?MODULE, DictType
+            )
+        ),
+        Endpoint2 = spectra_openapi:add_response(
+            spectra_openapi:endpoint(get, <<"/dicts">>),
+            spectra_openapi:response_with_body(
+                spectra_openapi:response(200, <<"List of dicts">>), ?MODULE, ListDictType
+            )
+        ),
+        {ok, OpenAPISpec} =
+            spectra_openapi:endpoints_to_openapi(
+                #{title => <<"Dict API">>, version => <<"1.0.0">>},
+                [Endpoint1, Endpoint2],
+                [pre_encoded]
+            ),
+        ExpectedDictSchema = #{
+            type => <<"object">>, additionalProperties => #{type => <<"integer">>}
+        },
+        ?assertMatch(
+            #{
+                <<"paths">> := #{
+                    <<"/dicts">> := #{
+                        <<"post">> := #{
+                            <<"requestBody">> := #{
+                                <<"content">> := #{
+                                    <<"application/json">> := #{<<"schema">> := ExpectedDictSchema}
+                                }
+                            },
+                            <<"responses">> := #{
+                                <<"200">> := #{
+                                    <<"content">> := #{
+                                        <<"application/json">> := #{
+                                            <<"schema">> := ExpectedDictSchema
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        <<"get">> := #{
+                            <<"responses">> := #{
+                                <<"200">> := #{
+                                    <<"content">> := #{
+                                        <<"application/json">> := #{
+                                            <<"schema">> := #{
+                                                type := <<"array">>,
+                                                items := ExpectedDictSchema
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            OpenAPISpec
+        ),
+        ?assertEqual(#{}, maps:get(<<"components">>, OpenAPISpec)),
+        assert_valid_openapi(OpenAPISpec)
+    after
+        application:unset_env(spectra, codecs)
+    end.
+
+atom_schema_response_header_test() ->
+    RespAtom = spectra_openapi:response_with_header(
+        spectra_openapi:response(200, <<"OK">>),
+        <<"X-User-Id">>,
+        ?MODULE,
+        #{schema => user_id}
+    ),
+    RespRef = spectra_openapi:response_with_header(
+        spectra_openapi:response(200, <<"OK">>),
+        <<"X-User-Id">>,
+        ?MODULE,
+        #{schema => {type, user_id, 0}}
+    ),
+    EndpointAtom = spectra_openapi:add_response(
+        spectra_openapi:endpoint(get, <<"/users">>), RespAtom
+    ),
+    EndpointRef = spectra_openapi:add_response(
+        spectra_openapi:endpoint(get, <<"/users">>), RespRef
+    ),
+    Metadata = #{title => <<"API">>, version => <<"1.0">>},
+    {ok, ResultAtom} = spectra_openapi:endpoints_to_openapi(Metadata, [EndpointAtom]),
+    {ok, ResultRef} = spectra_openapi:endpoints_to_openapi(Metadata, [EndpointRef]),
+    ?assertEqual(ResultAtom, ResultRef).
+
+assert_valid_openapi(OpenAPISpec) ->
     case openapi_validator_helper:validate_openapi_3_1(OpenAPISpec) of
         ok -> ok;
         {skip, Reason} -> io:format("Skipping OpenAPI validation: ~ts~n", [Reason]);

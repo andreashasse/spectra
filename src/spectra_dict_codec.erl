@@ -44,7 +44,7 @@ D = dict:from_list([{<<"hello">>, 3}, {<<"world">>, 1}]),
     spectra:type_info(),
     spectra:sp_type_reference(),
     spectra:sp_type(),
-    dict:dict(term(), term()),
+    dynamic(),
     spectra:sp_config()
 ) ->
     spectra:codec_encode_result().
@@ -54,9 +54,13 @@ encode(json, CallerTypeInfo, {type, dict, 2} = TargetTypeRef, TargetType, Data, 
             [KeyType, ValueType] = spectra_type:type_args(TargetType),
             encode_pairs(CallerTypeInfo, KeyType, ValueType, Pairs, [], Config)
     catch
-        error:badarg ->
+        error:Reason when Reason =:= function_clause orelse Reason =:= badarg ->
+            {error, [sp_error:type_mismatch(TargetTypeRef, Data)]};
+        error:{badrecord, Data} ->
             {error, [sp_error:type_mismatch(TargetTypeRef, Data)]}
-    end.
+    end;
+encode(_Format, _CallerTypeInfo, _TargetTypeRef, _TargetType, _Data, _Config) ->
+    continue.
 
 -spec decode(
     atom(),
@@ -71,16 +75,20 @@ decode(json, CallerTypeInfo, {type, dict, 2}, TargetType, Data, Config) when is_
     [KeyType, ValueType] = spectra_type:type_args(TargetType),
     decode_pairs(CallerTypeInfo, KeyType, ValueType, maps:to_list(Data), [], Config);
 decode(json, _CallerTypeInfo, {type, dict, 2} = TargetTypeRef, _TargetType, Data, _Config) ->
-    {error, [sp_error:type_mismatch(TargetTypeRef, Data)]}.
+    {error, [sp_error:type_mismatch(TargetTypeRef, Data)]};
+decode(_Format, _CallerTypeInfo, _TargetTypeRef, _TargetType, _Data, _Config) ->
+    continue.
 
 -spec schema(
     atom(), spectra:type_info(), spectra:sp_type_reference(), spectra:sp_type(), spectra:sp_config()
 ) ->
-    map().
+    map() | continue.
 schema(json_schema, CallerTypeInfo, {type, dict, 2}, TargetType, Config) ->
     [_KeyType, ValueType] = spectra_type:type_args(TargetType),
     ValueSchema = spectra_json_schema:to_schema(CallerTypeInfo, ValueType, Config),
-    #{type => <<"object">>, additionalProperties => ValueSchema}.
+    #{type => <<"object">>, additionalProperties => ValueSchema};
+schema(_Format, _CallerTypeInfo, _TargetTypeRef, _TargetType, _Config) ->
+    continue.
 
 %% Internal helpers
 
@@ -94,8 +102,8 @@ encode_pairs(TypeInfo, KeyType, ValueType, [{Key, Value} | Rest], Acc, Config) -
                     encode_pairs(
                         TypeInfo, KeyType, ValueType, Rest, [{KeyBin, ValueJson} | Acc], Config
                     );
-                {error, _} = Err ->
-                    Err
+                {error, Errs} ->
+                    {error, [sp_error:append_location(Err, Key) || Err <- Errs]}
             end;
         {ok, _KeyJson} ->
             {error, [
@@ -122,8 +130,8 @@ decode_pairs(TypeInfo, KeyType, ValueType, [{Key, Value} | Rest], Acc, Config) -
                         [{KeyDecoded, ValueDecoded} | Acc],
                         Config
                     );
-                {error, _} = Err ->
-                    Err
+                {error, Errs} ->
+                    {error, [sp_error:append_location(Err, Key) || Err <- Errs]}
             end;
         {error, _} = Err ->
             Err

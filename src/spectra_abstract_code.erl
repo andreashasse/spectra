@@ -65,7 +65,11 @@ types_in_forms(Module, Forms) ->
     %% not spectra_transform was applied.
     ExtractedNamedTypes = process_forms_with_docs(Forms),
     NamedTypes = [T || T <- ExtractedNamedTypes, not is_generated_type_info_named_type(T)],
-    Behaviours = [B || {attribute, _, behaviour, B} <- Forms],
+    Behaviours = [
+        B
+     || {attribute, _, Attr, B} <- Forms,
+        Attr =:= behaviour orelse Attr =:= behavior
+    ],
     IsBehaviour =
         lists:member(spectra_codec, Behaviours) orelse
             lists:member('Elixir.Spectral.Codec', Behaviours),
@@ -120,6 +124,19 @@ process_type_form(TypeWithKey, PendingDoc, Rest, NamedTypes) ->
 
 -spec attach_doc(type_form_result(), map()) -> type_form_result().
 attach_doc({{type, _Name, _Arity} = Key, Type}, DocMap) ->
+    {Key, attach_type_doc(Type, DocMap)};
+attach_doc({{record, _Name} = Key, Record}, DocMap) ->
+    {Key, attach_type_doc(Record, DocMap)};
+attach_doc({{function, _Name, _Arity} = Key, FuncSpecs}, DocMap) ->
+    Doc = spectra_type:normalize_function_doc(DocMap),
+    Tagged = [
+        FS#sp_function_spec{meta = (FS#sp_function_spec.meta)#{doc => Doc}}
+     || FS <- FuncSpecs
+    ],
+    {Key, Tagged}.
+
+-spec attach_type_doc(spectra:sp_type(), map()) -> spectra:sp_type().
+attach_type_doc(Type, DocMap) ->
     Aliases = maps:get(field_aliases, DocMap, #{}),
     OnlyFiltered =
         case DocMap of
@@ -128,22 +145,7 @@ attach_doc({{type, _Name, _Arity} = Key, Type}, DocMap) ->
         end,
     FinalType = apply_field_aliases(OnlyFiltered, validate_field_aliases(Aliases)),
     CleanDocMap = maps:without([field_aliases, only, type_parameters], DocMap),
-    {Key, apply_type_parameters(spectra_type:add_doc_to_type(FinalType, CleanDocMap), DocMap)};
-attach_doc({{record, _Name} = Key, Record}, DocMap) ->
-    Aliases = maps:get(field_aliases, DocMap, #{}),
-    AliasedRecord = apply_field_aliases(Record, validate_field_aliases(Aliases)),
-    CleanDocMap = maps:remove(field_aliases, maps:remove(type_parameters, DocMap)),
-    {Key,
-        apply_type_parameters(
-            spectra_type:add_doc_to_type(AliasedRecord, CleanDocMap), DocMap
-        )};
-attach_doc({{function, _Name, _Arity} = Key, FuncSpecs}, DocMap) ->
-    Doc = spectra_type:normalize_function_doc(DocMap),
-    Tagged = [
-        FS#sp_function_spec{meta = (FS#sp_function_spec.meta)#{doc => Doc}}
-     || FS <- FuncSpecs
-    ],
-    {Key, Tagged}.
+    apply_type_parameters(spectra_type:add_doc_to_type(FinalType, CleanDocMap), DocMap).
 
 -spec validate_only([atom()]) -> [atom()].
 validate_only(Only) when is_list(Only) ->
@@ -607,6 +609,25 @@ field_info_to_type({TypeOrOpaque, _, Type, TypeAttrs}) when
         nonempty_improper_list ->
             [Elements, Tail] = lists:flatmap(fun field_info_to_type/1, TypeAttrs),
             [#sp_nonempty_improper_list{elements = Elements, tail = Tail}];
+        nonempty_maybe_improper_list ->
+            case lists:flatmap(fun field_info_to_type/1, TypeAttrs) of
+                [Elements, Tail] ->
+                    [
+                        #sp_nonempty_improper_list{
+                            elements = Elements,
+                            tail = #sp_union{
+                                types = [Tail, #sp_literal{value = [], binary_value = <<"[]">>}]
+                            }
+                        }
+                    ];
+                [] ->
+                    [
+                        #sp_nonempty_improper_list{
+                            elements = #sp_simple_type{type = term},
+                            tail = #sp_simple_type{type = term}
+                        }
+                    ]
+            end;
         module ->
             [#sp_simple_type{type = atom}];
         PrimaryType when ?is_primary_type(PrimaryType) ->
@@ -630,7 +651,7 @@ field_info_to_type({TypeOrOpaque, _, Type, TypeAttrs}) when
 
 -spec map_field_info(term()) ->
     [spectra:map_field()].
-map_field_info({_TypeOfType, _, Type, TypeAttrs}) ->
+map_field_info({_TypeOfType, _, Type, [KeyFieldInfo, ValueFieldInfo]}) ->
     Kind =
         case Type of
             map_field_assoc ->
@@ -638,30 +659,20 @@ map_field_info({_TypeOfType, _, Type, TypeAttrs}) ->
             map_field_exact ->
                 exact
         end,
-    case TypeAttrs of
-        [{integer, _, MapFieldName}, FieldInfo] when is_integer(MapFieldName) ->
-            [AType] = field_info_to_type(FieldInfo),
+    [ValueType] = field_info_to_type(ValueFieldInfo),
+    case field_info_to_type(KeyFieldInfo) of
+        [#sp_literal{value = MapFieldName, binary_value = BinaryName}] when
+            is_atom(MapFieldName) orelse is_integer(MapFieldName)
+        ->
             [
                 #literal_map_field{
                     kind = Kind,
                     name = MapFieldName,
-                    binary_name = integer_to_binary(MapFieldName),
-                    val_type = AType
+                    binary_name = BinaryName,
+                    val_type = ValueType
                 }
             ];
-        [{atom, _, MapFieldName}, FieldInfo] when is_atom(MapFieldName) ->
-            [AType] = field_info_to_type(FieldInfo),
-            [
-                #literal_map_field{
-                    kind = Kind,
-                    name = MapFieldName,
-                    binary_name = atom_to_binary(MapFieldName, utf8),
-                    val_type = AType
-                }
-            ];
-        [KeyFieldInfo, ValueFieldInfo] ->
-            [KeyType] = field_info_to_type(KeyFieldInfo),
-            [ValueType] = field_info_to_type(ValueFieldInfo),
+        [KeyType] ->
             [
                 #typed_map_field{
                     kind = Kind,
@@ -724,9 +735,52 @@ bound_fun_constraint_aux(
 bound_fun_constraint_aux(Constraint, _Acc) ->
     error({unsupported_constraint, Constraint}).
 
-bound_fun_substitute_vars({var, _, VarName} = Var, ConstraintMap) when is_atom(VarName) ->
-    maps:get(VarName, ConstraintMap, Var);
-bound_fun_substitute_vars(Term, _ConstraintMap) ->
+-spec bound_fun_substitute_vars(term(), #{atom() => term()}) -> term().
+bound_fun_substitute_vars(Term, ConstraintMap) ->
+    bound_fun_substitute_vars(Term, ConstraintMap, #{}).
+
+-spec bound_fun_substitute_vars(term(), #{atom() => term()}, #{atom() => true}) -> term().
+bound_fun_substitute_vars({var, _, VarName} = Var, ConstraintMap, Visited) when
+    is_atom(VarName)
+->
+    case Visited of
+        #{VarName := true} ->
+            Var;
+        #{} ->
+            case ConstraintMap of
+                #{VarName := TypeDef} ->
+                    bound_fun_substitute_vars(
+                        TypeDef, ConstraintMap, Visited#{VarName => true}
+                    );
+                #{} ->
+                    Var
+            end
+    end;
+bound_fun_substitute_vars({ann_type, Anno, [Var, Type]}, ConstraintMap, Visited) ->
+    {ann_type, Anno, [Var, bound_fun_substitute_vars(Type, ConstraintMap, Visited)]};
+bound_fun_substitute_vars({type, Anno, TypeName, Args}, ConstraintMap, Visited) when
+    is_list(Args)
+->
+    {type, Anno, TypeName, [
+        bound_fun_substitute_vars(Arg, ConstraintMap, Visited)
+     || Arg <- Args
+    ]};
+bound_fun_substitute_vars({user_type, Anno, TypeName, Args}, ConstraintMap, Visited) when
+    is_list(Args)
+->
+    {user_type, Anno, TypeName, [
+        bound_fun_substitute_vars(Arg, ConstraintMap, Visited)
+     || Arg <- Args
+    ]};
+bound_fun_substitute_vars({remote_type, Anno, [Mod, Name, Args]}, ConstraintMap, Visited) when
+    is_list(Args)
+->
+    {remote_type, Anno, [
+        Mod,
+        Name,
+        [bound_fun_substitute_vars(Arg, ConstraintMap, Visited) || Arg <- Args]
+    ]};
+bound_fun_substitute_vars(Term, _ConstraintMap, _Visited) ->
     Term.
 
 %% Helper function to extract struct name from map fields for Elixir structs
@@ -747,9 +801,9 @@ extract_struct_name(MapFields) ->
         )
     of
         {[#literal_map_field{val_type = #sp_literal{value = SName}}], OtherMapFields} when
-            is_atom(SName)
+            is_atom(SName) andalso SName =/= undefined
         ->
             {SName, OtherMapFields};
-        {[], _} ->
+        {_, _} ->
             {undefined, MapFields}
     end.
