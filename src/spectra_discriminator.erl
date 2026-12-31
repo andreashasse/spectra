@@ -2,7 +2,7 @@
 
 -include("../include/spectra_internal.hrl").
 
--export([resolve/3, resolve_openapi/3]).
+-export([resolve/3, resolve_openapi/3, format_reason/1]).
 
 -export_type([
     runtime_info/0,
@@ -66,7 +66,8 @@
     | {duplicate_mapping_target, binary(), spectra:discriminator_mapping_target(), binary(),
         binary()}
     | {unmapped_member, binary(), spectra:sp_type()}
-    | {duplicate_tag, binary(), binary(), spectra:sp_type(), spectra:sp_type()}.
+    | {duplicate_tag, binary(), binary(), spectra:sp_type(), spectra:sp_type()}
+    | {member_encoded_to_non_object, binary(), spectra:sp_type()}.
 
 -type named_ref() :: undefined | {module(), spectra:sp_type_reference()}.
 -type deps() :: #{module() => true}.
@@ -1240,3 +1241,113 @@ find_codec_module(CurrTI, TargetMod, TargetTypeRef, Config, Deps0) ->
                     {spectra_type_info:find_local_codec(TargetTI), Deps1}
             end
     end.
+
+-doc "Describes the reason of an `invalid_discriminator` error in a readable way.".
+-spec format_reason(term()) -> unicode:chardata().
+format_reason({invalid_config, Disc}) ->
+    io_lib:format("invalid discriminator configuration: ~tp", [Disc]);
+format_reason({empty_union, Property}) ->
+    io_lib:format(
+        "discriminated union for property ~ts has no non-missing members",
+        [Property]
+    );
+format_reason({member_not_named_ref, Property, Member}) ->
+    io_lib:format(
+        "discriminated union for property ~ts requires every member to be an "
+        "unparameterized named type or record reference, got: ~tp",
+        [Property, Member]
+    );
+format_reason({member_ref_has_transforms, Property, Member}) ->
+    io_lib:format(
+        "discriminated union for property ~ts does not allow only or field_aliases "
+        "on member reference: ~tp",
+        [Property, Member]
+    );
+format_reason({member_uses_codec, Property, Member}) ->
+    io_lib:format(
+        "discriminated union for property ~ts cannot include a member handled by a custom codec: ~tp",
+        [Property, Member]
+    );
+format_reason({member_not_object, Property, Member}) ->
+    io_lib:format(
+        "discriminated union for property ~ts requires every member to resolve to a "
+        "map or record, got: ~tp",
+        [Property, Member]
+    );
+format_reason({member_not_record, Property, Member}) ->
+    io_lib:format(
+        "discriminated union for property ~ts with source record_name requires every "
+        "member to resolve to an Erlang record, got: ~tp",
+        [Property, Member]
+    );
+format_reason({member_not_struct, Property, Member}) ->
+    io_lib:format(
+        "discriminated union for property ~ts with source struct_name requires every "
+        "member to resolve to an Elixir struct, got: ~tp",
+        [Property, Member]
+    );
+format_reason({member_not_record_or_struct, Property, Member}) ->
+    io_lib:format(
+        "discriminated union for property ~ts with a router map source requires every "
+        "member to resolve to an Erlang record or Elixir struct, got: ~tp",
+        [Property, Member]
+    );
+format_reason({missing_property, Property, Member}) ->
+    io_lib:format(
+        "discriminated union member ~tp is missing required discriminator property ~ts",
+        [Member, Property]
+    );
+format_reason({optional_property, Property, Member}) ->
+    io_lib:format(
+        "discriminated union member ~tp has optional or nullable discriminator property ~ts",
+        [Member, Property]
+    );
+format_reason({non_literal_property, Property, Member, FieldType}) ->
+    io_lib:format(
+        "discriminated union member ~tp must have a single non-boolean atom literal for "
+        "discriminator property ~ts, got: ~tp",
+        [Member, Property, FieldType]
+    );
+format_reason({property_collision, Property, Member}) ->
+    io_lib:format(
+        "discriminated union member ~tp already defines a field named ~ts, which collides "
+        "with the injected discriminator property",
+        [Member, Property]
+    );
+format_reason({duplicate_record_or_struct, Property, Key, Member1, Member2}) ->
+    io_lib:format(
+        "discriminated union for property ~ts has duplicate record or struct ~tp in ~tp and ~tp",
+        [Property, Key, Member1, Member2]
+    );
+format_reason({unused_mapping_entry, Property, Tag, Target}) ->
+    io_lib:format(
+        "discriminated union router map for property ~ts maps tag ~ts to ~tp, which matches "
+        "no union member",
+        [Property, Tag, Target]
+    );
+format_reason({ambiguous_mapping_target, Property, Tag, Target}) ->
+    io_lib:format(
+        "discriminated union router map for property ~ts maps tag ~ts to ~tp, which matches "
+        "more than one union member",
+        [Property, Tag, Target]
+    );
+format_reason({duplicate_mapping_target, Property, Target, Tag1, Tag2}) ->
+    io_lib:format(
+        "discriminated union router map for property ~ts maps target ~tp to both ~ts and ~ts",
+        [Property, Target, Tag1, Tag2]
+    );
+format_reason({unmapped_member, Property, Member}) ->
+    io_lib:format(
+        "discriminated union router map for property ~ts has no tag mapping for member ~tp",
+        [Property, Member]
+    );
+format_reason({duplicate_tag, Property, Tag, Member1, Member2}) ->
+    io_lib:format(
+        "discriminated union for property ~ts has duplicate tag ~ts in ~tp and ~tp",
+        [Property, Tag, Member1, Member2]
+    );
+format_reason({member_encoded_to_non_object, Property, Member}) ->
+    io_lib:format(
+        "discriminated union member ~tp for property ~ts must encode to a JSON object",
+        [Member, Property]
+    ).

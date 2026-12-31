@@ -773,111 +773,7 @@ format_cause({duplicate_operation, webhook, Name, Method}) when is_atom(Method) 
         )
     };
 format_cause({invalid_discriminator, Reason}) ->
-    #{general => format_discriminator_reason(Reason)}.
-
--spec format_discriminator_reason(term()) -> unicode:chardata().
-format_discriminator_reason({invalid_config, Disc}) ->
-    io_lib:format("invalid discriminator configuration: ~tp", [Disc]);
-format_discriminator_reason({empty_union, Property}) ->
-    io_lib:format(
-        "discriminated union for property ~ts has no non-missing members",
-        [Property]
-    );
-format_discriminator_reason({member_not_named_ref, Property, Member}) ->
-    io_lib:format(
-        "discriminated union for property ~ts requires every member to be an "
-        "unparameterized named type or record reference, got: ~tp",
-        [Property, Member]
-    );
-format_discriminator_reason({member_ref_has_transforms, Property, Member}) ->
-    io_lib:format(
-        "discriminated union for property ~ts does not allow only or field_aliases "
-        "on member reference: ~tp",
-        [Property, Member]
-    );
-format_discriminator_reason({member_uses_codec, Property, Member}) ->
-    io_lib:format(
-        "discriminated union for property ~ts cannot include a member handled by a custom codec: ~tp",
-        [Property, Member]
-    );
-format_discriminator_reason({member_not_object, Property, Member}) ->
-    io_lib:format(
-        "discriminated union for property ~ts requires every member to resolve to a "
-        "map or record, got: ~tp",
-        [Property, Member]
-    );
-format_discriminator_reason({member_not_record, Property, Member}) ->
-    io_lib:format(
-        "discriminated union for property ~ts with source record_name requires every "
-        "member to resolve to an Erlang record, got: ~tp",
-        [Property, Member]
-    );
-format_discriminator_reason({member_not_struct, Property, Member}) ->
-    io_lib:format(
-        "discriminated union for property ~ts with source struct_name requires every "
-        "member to resolve to an Elixir struct, got: ~tp",
-        [Property, Member]
-    );
-format_discriminator_reason({member_not_record_or_struct, Property, Member}) ->
-    io_lib:format(
-        "discriminated union for property ~ts with a router map source requires every "
-        "member to resolve to an Erlang record or Elixir struct, got: ~tp",
-        [Property, Member]
-    );
-format_discriminator_reason({missing_property, Property, Member}) ->
-    io_lib:format(
-        "discriminated union member ~tp is missing required discriminator property ~ts",
-        [Member, Property]
-    );
-format_discriminator_reason({optional_property, Property, Member}) ->
-    io_lib:format(
-        "discriminated union member ~tp has optional or nullable discriminator property ~ts",
-        [Member, Property]
-    );
-format_discriminator_reason({non_literal_property, Property, Member, FieldType}) ->
-    io_lib:format(
-        "discriminated union member ~tp must have a single non-boolean atom literal for "
-        "discriminator property ~ts, got: ~tp",
-        [Member, Property, FieldType]
-    );
-format_discriminator_reason({property_collision, Property, Member}) ->
-    io_lib:format(
-        "discriminated union member ~tp already defines a field named ~ts, which collides "
-        "with the injected discriminator property",
-        [Member, Property]
-    );
-format_discriminator_reason({duplicate_record_or_struct, Property, Key, Member1, Member2}) ->
-    io_lib:format(
-        "discriminated union for property ~ts has duplicate record or struct ~tp in ~tp and ~tp",
-        [Property, Key, Member1, Member2]
-    );
-format_discriminator_reason({unused_mapping_entry, Property, Tag, Target}) ->
-    io_lib:format(
-        "discriminated union router map for property ~ts maps tag ~ts to ~tp, which matches "
-        "no union member",
-        [Property, Tag, Target]
-    );
-format_discriminator_reason({ambiguous_mapping_target, Property, Tag, Target}) ->
-    io_lib:format(
-        "discriminated union router map for property ~ts maps tag ~ts to ~tp, which matches "
-        "more than one union member",
-        [Property, Tag, Target]
-    );
-format_discriminator_reason({duplicate_mapping_target, Property, Target, Tag1, Tag2}) ->
-    io_lib:format(
-        "discriminated union router map for property ~ts maps target ~tp to both ~ts and ~ts",
-        [Property, Target, Tag1, Tag2]
-    );
-format_discriminator_reason({unmapped_member, Property, Member}) ->
-    io_lib:format(
-        "discriminated union router map for property ~ts has no tag mapping for member ~tp",
-        [Property, Member]
-    );
-format_discriminator_reason({duplicate_tag, Property, Tag, Member1, Member2}) ->
-    io_lib:format(
-        "discriminated union for property ~ts has duplicate tag ~ts in ~tp and ~tp",
-        [Property, Tag, Member1, Member2]
-    ).
+    #{general => spectra_discriminator:format_reason(Reason)}.
 
 %% Webhooks are told apart from endpoints by their name key.
 -spec check_parameter_location(
@@ -1098,7 +994,7 @@ init_schema_state(ValueRefs, NullOnlyRefs, MixedRefs, ParameterOnlyRefs, Config)
             [{Ref, null_config(Config)} || Ref <- NullOnlyRefs],
     {ComponentNames0, UsedNames0} = lists:foldl(
         fun({Ref, RefConfig}, {Names, Used}) ->
-            SchemaName = spectra_json_schema:component_ref_name(Ref),
+            SchemaName = spectra_json_schema:component_ref_name(Ref, Config),
             DefKey = spectra_json_schema:component_def_key(Ref, RefConfig),
             {Names#{DefKey => SchemaName}, Used#{SchemaName => true}}
         end,
@@ -1107,7 +1003,9 @@ init_schema_state(ValueRefs, NullOnlyRefs, MixedRefs, ParameterOnlyRefs, Config)
     ),
     {ComponentNames1, UsedNames1} = lists:foldl(
         fun(Ref, {Names, Used}) ->
-            SchemaName = nullable_component_name(spectra_json_schema:component_ref_name(Ref)),
+            SchemaName = nullable_component_name(
+                spectra_json_schema:component_ref_name(Ref, Config)
+            ),
             DefKey = spectra_json_schema:component_def_key(Ref, null_config(Config)),
             {Names#{DefKey => SchemaName}, Used#{SchemaName => true}}
         end,
@@ -1116,7 +1014,7 @@ init_schema_state(ValueRefs, NullOnlyRefs, MixedRefs, ParameterOnlyRefs, Config)
     ),
     {ComponentNames2, UsedNames2} = lists:foldl(
         fun(Ref, Acc) ->
-            SchemaName = spectra_json_schema:component_ref_name(Ref),
+            SchemaName = spectra_json_schema:component_ref_name(Ref, Config),
             register_component_name(SchemaName, Ref, parameter_config(Config), Acc)
         end,
         {ComponentNames1, UsedNames1},
@@ -1362,21 +1260,21 @@ generate_request_body(
     openapi_state()
 ) ->
     {openapi_schema(), openapi_state()}.
-body_schema_content(Module, _ModuleTypeInfo, {type, Name, Arity}, MixedRefs, _Config, State) ->
-    SchemaName = body_component_name(Module, {type, Name, Arity}, MixedRefs),
+body_schema_content(Module, _ModuleTypeInfo, {type, Name, Arity}, MixedRefs, Config, State) ->
+    SchemaName = body_component_name(Module, {type, Name, Arity}, MixedRefs, Config),
     {#{'$ref' => <<"#/components/schemas/", SchemaName/binary>>}, State};
-body_schema_content(Module, _ModuleTypeInfo, {record, Name}, MixedRefs, _Config, State) ->
-    SchemaName = body_component_name(Module, {record, Name}, MixedRefs),
+body_schema_content(Module, _ModuleTypeInfo, {record, Name}, MixedRefs, Config, State) ->
+    SchemaName = body_component_name(Module, {record, Name}, MixedRefs, Config),
     {#{'$ref' => <<"#/components/schemas/", SchemaName/binary>>}, State};
 body_schema_content(
     _Module,
     _ModuleTypeInfo,
     #sp_list{type = #sp_remote_type{mfargs = {ItemMod, ItemName, []}, arity = 0}},
     MixedRefs,
-    _Config,
+    Config,
     State
 ) ->
-    ItemSchemaName = body_component_name(ItemMod, {type, ItemName, 0}, MixedRefs),
+    ItemSchemaName = body_component_name(ItemMod, {type, ItemName, 0}, MixedRefs, Config),
     {
         #{
             type => <<"array">>,
@@ -1389,10 +1287,10 @@ body_schema_content(
     _ModuleTypeInfo,
     #sp_remote_type{mfargs = {RemoteMod, RemoteName, []}, arity = 0},
     MixedRefs,
-    _Config,
+    Config,
     State
 ) ->
-    SchemaName = body_component_name(RemoteMod, {type, RemoteName, 0}, MixedRefs),
+    SchemaName = body_component_name(RemoteMod, {type, RemoteName, 0}, MixedRefs, Config),
     {#{'$ref' => <<"#/components/schemas/", SchemaName/binary>>}, State};
 body_schema_content(_Module, ModuleTypeInfo, DirectType, _MixedRefs, Config, State) ->
     {InlineSchema, SchemaState1} = spectra_json_schema:to_schema_with_state(
@@ -1400,10 +1298,13 @@ body_schema_content(_Module, ModuleTypeInfo, DirectType, _MixedRefs, Config, Sta
     ),
     {maps:remove('$schema', InlineSchema), State#openapi_state{schema_state = SchemaState1}}.
 
--spec body_component_name(module(), spectra:sp_type_reference(), [component_ref()]) -> binary().
-body_component_name(Module, TypeRef, MixedRefs) ->
-    SchemaName = spectra_json_schema:schema_def_name(Module, TypeRef),
-    case lists:member({ref, Module, TypeRef}, MixedRefs) of
+-spec body_component_name(
+    module(), spectra:sp_type_reference(), [component_ref()], spectra:sp_config()
+) -> binary().
+body_component_name(Module, TypeRef, MixedRefs, Config) ->
+    CompRef = {ref, Module, TypeRef},
+    SchemaName = spectra_json_schema:component_ref_name(CompRef, Config),
+    case lists:member(CompRef, MixedRefs) of
         true -> nullable_component_name(SchemaName);
         false -> SchemaName
     end.
@@ -1682,14 +1583,14 @@ generate_components(ValueRefs, NullOnlyRefs, MixedRefs, ParameterOnlyRefs, Confi
     {Plain, _Seen, State1} = lists:foldl(
         AddComponent,
         {#{}, #{}, State0},
-        [{Ref, spectra_json_schema:component_ref_name(Ref), Config} || Ref <- ValueRefs] ++
+        [{Ref, spectra_json_schema:component_ref_name(Ref, Config), Config} || Ref <- ValueRefs] ++
             [
-                {Ref, spectra_json_schema:component_ref_name(Ref), null_config(Config)}
+                {Ref, spectra_json_schema:component_ref_name(Ref, Config), null_config(Config)}
              || Ref <- NullOnlyRefs
             ]
     ),
     NullableEntries = [
-        {Ref, nullable_component_name(spectra_json_schema:component_ref_name(Ref)),
+        {Ref, nullable_component_name(spectra_json_schema:component_ref_name(Ref, Config)),
             null_config(Config)}
      || Ref <- MixedRefs
     ],
@@ -1702,7 +1603,7 @@ generate_components(ValueRefs, NullOnlyRefs, MixedRefs, ParameterOnlyRefs, Confi
     ),
     {TopLevelSchemas, State3} = lists:foldl(
         fun(Ref, {Acc, St}) ->
-            SchemaName = spectra_json_schema:component_ref_name(Ref),
+            SchemaName = spectra_json_schema:component_ref_name(Ref, Config),
             case maps:is_key(SchemaName, Acc) of
                 true ->
                     {Acc, St};

@@ -4,12 +4,11 @@
     to_schema/3,
     to_schema_ref/4,
     add_schema_version/1,
-    schema_def_name/2,
     new_state/3,
     to_schema_with_state/4,
     to_inline_schema_with_state/4,
     to_component_schema/4,
-    component_ref_name/1,
+    component_ref_name/2,
     component_def_key/2,
     discover_component_refs/3,
     get_defs/1,
@@ -41,7 +40,8 @@
 }.
 -type config_key() :: {spectra:nil_fields(), boolean(), spectra:unknown_fields()}.
 -type def_key() :: {ref_key(), config_key()}.
--type name_source() :: {module(), spectra:sp_type_reference()} | {name, binary()}.
+%% Called only when a definition needs a name, since it can load the type's module.
+-type name_source() :: fun(() -> binary()).
 -type active_entry() :: {pos_integer(), non_neg_integer(), name_source()}.
 -type visited_key() :: {module(), spectra:sp_type_reference(), [spectra:sp_type()]}.
 -type visited_set() :: #{visited_key() => true}.
@@ -179,13 +179,46 @@ run_with_ambient_state(Fun) ->
             end
     end.
 
--spec schema_def_name(module(), spectra:sp_type_reference()) -> binary().
-schema_def_name(Module, {type, t, 0}) ->
+-spec schema_def_name(spectra:type_info(), spectra:sp_type_reference()) -> binary().
+schema_def_name(TypeInfo, TypeRef) ->
+    Type =
+        case TypeRef of
+            {type, Name, Arity} -> spectra_type_info:get_type(TypeInfo, Name, Arity);
+            {record, Name} -> spectra_type_info:get_record(TypeInfo, Name)
+        end,
+    case spectra_type:get_meta(Type) of
+        #{component_name := ComponentName} -> ComponentName;
+        #{} -> default_def_name(spectra_type_info:get_module(TypeInfo), TypeRef)
+    end.
+
+%% The name of a type that TypeInfo's module refers to. A type with a registered
+%% codec can be in a module without debug_info, so that module is not loaded.
+-spec referenced_def_name(
+    spectra:type_info(), module(), spectra:sp_type_reference(), spectra:sp_config()
+) -> binary().
+referenced_def_name(TypeInfo, Module, TypeRef, #sp_config{codecs = Codecs} = Config) ->
+    case spectra_type_info:get_module(TypeInfo) of
+        Module ->
+            schema_def_name(TypeInfo, TypeRef);
+        _ when is_map_key({Module, TypeRef}, Codecs) ->
+            default_def_name(Module, TypeRef);
+        _ ->
+            schema_def_name(spectra_module_types:get(Module, Config), TypeRef)
+    end.
+
+-spec name_source(
+    spectra:type_info(), module(), spectra:sp_type_reference(), spectra:sp_config()
+) -> name_source().
+name_source(TypeInfo, Module, TypeRef, Config) ->
+    fun() -> referenced_def_name(TypeInfo, Module, TypeRef, Config) end.
+
+-spec default_def_name(module(), spectra:sp_type_reference()) -> binary().
+default_def_name(Module, {type, t, 0}) ->
     ModuleStr = atom_to_list(Module),
     Parts = string:split(ModuleStr, ".", all),
     LastPart = lists:last(Parts),
     sanitize_def_name(capitalize_word(LastPart));
-schema_def_name(_Module, TypeRef) ->
+default_def_name(_Module, TypeRef) ->
     type_ref_to_def_name(TypeRef).
 
 -spec config_key(spectra:sp_config()) -> config_key().
@@ -224,7 +257,7 @@ to_schema_with_state(TypeInfo, Type, Config, State) ->
                 RootKey = {Module, TypeRef, [], #{}},
                 expand_ref(
                     RootKey,
-                    {Module, TypeRef},
+                    name_source(TypeInfo, Module, TypeRef, Config),
                     Type,
                     Config,
                     State,
@@ -265,7 +298,7 @@ to_ref_or_codec_schema(TypeInfo, TypeRef, SpType, Config, State) ->
         TypeRef,
         SpType,
         RootKey,
-        {Module, TypeRef},
+        name_source(TypeInfo, Module, TypeRef, Config),
         Config,
         State,
         fun(St) -> to_schema_for_sp_type(TypeInfo, SpType, Config, St) end
@@ -309,10 +342,10 @@ to_component_schema(CompRef, ComponentName, Config, State) ->
             expand_component_root(RootDefKey, ComponentName, State, ExpandFun)
     end.
 
--spec component_ref_name(component_ref()) -> binary().
-component_ref_name({ref, Module, TypeRef}) ->
-    schema_def_name(Module, TypeRef);
-component_ref_name({tagged, SchemaName, _Property, _Tag, _Module, _TypeRef}) ->
+-spec component_ref_name(component_ref(), spectra:sp_config()) -> binary().
+component_ref_name({ref, Module, TypeRef}, Config) ->
+    schema_def_name(spectra_module_types:get(Module, Config), TypeRef);
+component_ref_name({tagged, SchemaName, _Property, _Tag, _Module, _TypeRef}, _Config) ->
     SchemaName.
 
 -spec component_def_key(component_ref(), spectra:sp_config()) -> def_key().
@@ -336,7 +369,7 @@ discover_component_refs(Target, Config, RefPrefix) ->
                 TypeInfo = spectra_module_types:get(Module, Config),
                 to_schema_with_state(TypeInfo, Type, Config, State);
             CompRef ->
-                to_component_schema(CompRef, component_ref_name(CompRef), Config, State)
+                to_component_schema(CompRef, component_ref_name(CompRef, Config), Config, State)
         end,
     case State1#schema_state.discovered of
         Found when is_list(Found) -> lists:usort(Found)
@@ -423,7 +456,7 @@ component_root_schema(TypeInfo, Module, TypeRef, SpType, ComponentName, Config, 
     {json_schema_object(), schema_state()}.
 expand_component_root(RootDefKey, ComponentName, State, ExpandFun) ->
     {RawSchema, _MyDepth, _ChildMinBack, _EnteredFromContainer, State1} = with_active_frame(
-        RootDefKey, {name, ComponentName}, State, ExpandFun
+        RootDefKey, fun() -> ComponentName end, State, ExpandFun
     ),
     case State1#schema_state.ref_names of
         #{RootDefKey := DefName} ->
@@ -449,12 +482,6 @@ unwrap_schema(Schema, _Type) ->
 -spec structural_meta(spectra:sp_type_meta()) -> spectra:sp_type_meta().
 structural_meta(Meta) ->
     maps:with([only, field_aliases, parameters], Meta).
-
--spec resolve_name_source(name_source()) -> binary().
-resolve_name_source({name, Name}) when is_binary(Name) ->
-    Name;
-resolve_name_source({Module, TypeRef}) when is_atom(Module), is_tuple(TypeRef) ->
-    schema_def_name(Module, TypeRef).
 
 -spec type_ref_to_def_name(spectra:sp_type_reference()) -> binary().
 type_ref_to_def_name({type, TypeName, Arity}) ->
@@ -510,7 +537,7 @@ allocate_def_name(DefKey, NameSource, State) ->
             #{DefKey := ComponentName} ->
                 ComponentName;
             #{} ->
-                BaseName = resolve_name_source(NameSource),
+                BaseName = NameSource(),
                 pick_unique_name(BaseName, State#schema_state.used_names)
         end,
     State1 = State#schema_state{
@@ -987,7 +1014,15 @@ do_to_schema(
     Module = spectra_type_info:get_module(TypeInfo),
     RefKey = {Module, TypeRef, Args, structural_meta(Meta)},
     expand_maybe_codec_ref(
-        TypeInfo, Module, TypeRef, UserTypeRef, RefKey, {Module, TypeRef}, Config, State, fun(St) ->
+        TypeInfo,
+        Module,
+        TypeRef,
+        UserTypeRef,
+        RefKey,
+        name_source(TypeInfo, Module, TypeRef, Config),
+        Config,
+        State,
+        fun(St) ->
             expand_type_ref(TypeInfo, UserTypeRef, {Module, TypeRef}, RefKey, Config, St)
         end
     );
@@ -1000,7 +1035,15 @@ do_to_schema(
     TypeRef = {type, TypeName, Arity},
     RefKey = {Mod, TypeRef, Args, structural_meta(Meta)},
     expand_maybe_codec_ref(
-        TypeInfo, Mod, TypeRef, RemoteRef, RefKey, {Mod, TypeRef}, Config, State, fun(St) ->
+        TypeInfo,
+        Mod,
+        TypeRef,
+        RemoteRef,
+        RefKey,
+        name_source(TypeInfo, Mod, TypeRef, Config),
+        Config,
+        State,
+        fun(St) ->
             expand_type_ref(TypeInfo, RemoteRef, {Mod, TypeRef}, RefKey, Config, St)
         end
     );
@@ -1014,7 +1057,15 @@ do_to_schema(
     Module = spectra_type_info:get_module(TypeInfo),
     RefKey = {Module, TypeRef, FieldTypes, structural_meta(Meta)},
     expand_maybe_codec_ref(
-        TypeInfo, Module, TypeRef, RecordRef, RefKey, {Module, TypeRef}, Config, State, fun(St) ->
+        TypeInfo,
+        Module,
+        TypeRef,
+        RecordRef,
+        RefKey,
+        name_source(TypeInfo, Module, TypeRef, Config),
+        Config,
+        State,
+        fun(St) ->
             record_ref_to_schema(TypeInfo, RecordRef, Config, St)
         end
     );
@@ -1126,8 +1177,8 @@ do_to_schema(TypeInfo, #sp_union{types = Types}, Config, State) ->
         end
     end);
 %% Map types
-do_to_schema(TypeInfo, #sp_map{fields = Fields}, Config, State) ->
-    map_fields_to_schema(TypeInfo, Fields, Config, State);
+do_to_schema(TypeInfo, #sp_map{} = Map, Config, State) ->
+    map_fields_to_schema(TypeInfo, spectra_util:drop_struct_field(Map), Config, State);
 %% Record types
 do_to_schema(TypeInfo, #sp_rec{} = RecordInfo, Config, State) ->
     record_to_schema_internal(TypeInfo, RecordInfo, Config, State);
@@ -1254,8 +1305,8 @@ component_name(_CompRef, #sp_config{missing_value_as_null = false}, _State) ->
     undefined;
 component_name(CompRef, Config, #schema_state{discovered = undefined, component_names = Names}) ->
     maps:get(component_def_key(CompRef, Config), Names, undefined);
-component_name(CompRef, _Config, _State) ->
-    component_ref_name(CompRef).
+component_name(CompRef, Config, _State) ->
+    component_ref_name(CompRef, Config).
 
 -spec component_refs_to_schemas([component_ref()], spectra:sp_config(), schema_state()) ->
     {[json_schema_object()], schema_state()} | error.
@@ -1329,7 +1380,7 @@ component_discriminated_union(TypeInfo, Union, Info, Config, State) ->
     CompRefs =
         case Info of
             #{mode := field} -> [{ref, Mod, Ref} || {_Tag, Mod, Ref} <- Members];
-            #{mode := injected} -> tagged_component_refs(TypeInfo, Union, Property, Members)
+            #{mode := injected} -> tagged_component_refs(TypeInfo, Union, Property, Members, Config)
         end,
     case component_refs_to_schemas(CompRefs, Config, State) of
         error ->
@@ -1388,11 +1439,15 @@ union_with_missing(Schema, [], _Config, _State) -> Schema;
 union_with_missing(Schema, [_ | _], Config, State) -> missing_value_schema(Schema, Config, State).
 
 -spec tagged_component_refs(
-    spectra:type_info(), #sp_union{}, binary(), [spectra_discriminator:openapi_member()]
+    spectra:type_info(),
+    #sp_union{},
+    binary(),
+    [spectra_discriminator:openapi_member()],
+    spectra:sp_config()
 ) -> [component_ref()].
-tagged_component_refs(TypeInfo, Union, Property, Members) ->
+tagged_component_refs(TypeInfo, Union, Property, Members, Config) ->
     UnionName = union_component_name(TypeInfo, Union, Property),
-    Names = [schema_def_name(Mod, Ref) || {_Tag, Mod, Ref} <- Members],
+    Names = [referenced_def_name(TypeInfo, Mod, Ref, Config) || {_Tag, Mod, Ref} <- Members],
     [
         begin
             Suffix =
@@ -1425,11 +1480,11 @@ inline_tagged_member(TypeInfo, Member, UnionName, Property, Tag, Config, State) 
             ExpandFun(State);
         MemberKey ->
             {Module, TypeRef, _Args, _Meta} = MemberKey,
-            MemberName = schema_def_name(Module, TypeRef),
+            MemberName = referenced_def_name(TypeInfo, Module, TypeRef, Config),
             Name = <<UnionName/binary, MemberName/binary>>,
             {Schema, State1} = expand_ref(
                 {tagged, Name, Property, Tag, MemberKey},
-                {name, Name},
+                fun() -> Name end,
                 Member,
                 Config,
                 State,
@@ -1508,7 +1563,7 @@ inject_discriminator_property(Schema, Property, Tag) ->
 
 -spec union_component_name(spectra:type_info(), #sp_union{}, binary()) -> binary().
 union_component_name(TypeInfo, #sp_union{meta = #{name := UnionRef}}, _Property) ->
-    schema_def_name(spectra_type_info:get_module(TypeInfo), UnionRef);
+    schema_def_name(TypeInfo, UnionRef);
 union_component_name(_TypeInfo, #sp_union{}, Property) ->
     case pascal_case_identifier(Property) of
         <<>> -> <<"Union">>;

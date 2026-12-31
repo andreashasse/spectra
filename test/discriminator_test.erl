@@ -398,8 +398,12 @@ assert_invalid_discriminator(ErrorTag, Fun) ->
                 io_lib:format("Expected invalid_discriminator ~p, got: ~p", [ErrorTag, Result])
             )
     catch
-        error:{invalid_discriminator, Reason} ->
-            ?assertEqual(ErrorTag, element(1, Reason))
+        error:badarg:Stack ->
+            [{_Module, _Function, _Arity, Info} | _] = Stack,
+            #{cause := {invalid_discriminator, Reason}} = proplists:get_value(error_info, Info),
+            ?assertEqual(ErrorTag, element(1, Reason)),
+            #{general := Message} = spectra:format_error(badarg, Stack),
+            ?assertMatch(<<_, _/binary>>, unicode:characters_to_binary(Message))
     end.
 
 assert_no_ref_or_discriminator(Term) when is_map(Term) ->
@@ -2296,7 +2300,7 @@ cache_modes_and_persistent_invalidation_test() ->
     with_env(module_types_cache, local, fun() ->
         spectra_module_types:clear_local(),
         ?assertError(
-            {invalid_discriminator, _},
+            badarg,
             spectra:decode(json, ?MODULE, duplicate_tag_union, <<"{}">>)
         ),
         ?assertEqual(undefined, erlang:get({spectra_module_types, local_cache})),
@@ -2769,4 +2773,29 @@ struct_name_and_router_negative_cases_test() ->
         )
     after
         lists:foreach(fun({M, P}) -> unload_and_delete(M, P) end, lists:reverse(Mods))
+    end.
+
+invalid_discriminator_is_formatted_outside_openapi_test_() ->
+    Secret = <<"secret">>,
+    Calls = [
+        {"encode", fun() ->
+            spectra:encode(json, ?MODULE, duplicate_tag_union, #{type => Secret})
+        end},
+        {"decode", fun() ->
+            spectra:decode(json, ?MODULE, duplicate_tag_union, #{<<"type">> => Secret}, [
+                pre_decoded
+            ])
+        end},
+        {"schema", fun() -> spectra:schema(json_schema, ?MODULE, duplicate_tag_union) end}
+    ],
+    [{Name, fun() -> assert_formatted_without_data(Secret, Call) end} || {Name, Call} <- Calls].
+
+assert_formatted_without_data(Secret, Call) ->
+    try Call() of
+        Result -> error({expected_badarg, Result})
+    catch
+        error:badarg:Stack ->
+            Text = unicode:characters_to_binary(erl_error:format_exception(error, badarg, Stack)),
+            ?assertNotEqual(nomatch, binary:match(Text, <<"has duplicate tag">>)),
+            ?assertEqual(nomatch, binary:match(Text, Secret))
     end.
