@@ -57,7 +57,9 @@ to_json(
     of
         continue ->
             Type = spectra_type_info:get_type(TypeInfo, TypeName, Arity),
-            TypeWithoutVars0 = spectra_util:apply_args(TypeInfo, Type, Args),
+            TypeWithoutVars0 = spectra_type:propagate_params(
+                UserTypeRef, spectra_util:apply_args(TypeInfo, Type, Args)
+            ),
             TypeWithoutVars = spectra_abstract_code:apply_ref_meta(
                 TypeWithoutVars0, UserTypeRef#sp_user_type_ref.meta
             ),
@@ -159,9 +161,9 @@ to_json(TypeInfo, #sp_map{struct_name = StructName} = Map, Data, Config) when is
             map_to_json(TypeInfo, Map, Data, Config);
         _ ->
             %% For Elixir structs, we expect the data to have the __struct__ field
-            case maps:get('__struct__', Data, undefined) of
-                StructName ->
-                    map_to_json(TypeInfo, Map, Data, Config);
+            case maps:take('__struct__', Data) of
+                {StructName, CleanData} ->
+                    map_to_json(TypeInfo, Map, CleanData, Config);
                 _ ->
                     {error, [
                         sp_error:type_mismatch(Map, Data, #{message => <<"Struct mismatch">>})
@@ -179,7 +181,7 @@ to_json(_TypeInfo, #sp_function{} = Type, _Data, _Config) ->
 to_json(_TypeInfo, Type, OtherValue, _Config) ->
     {error, [sp_error:type_mismatch(Type, OtherValue)]}.
 
--spec prim_type_to_json(Type :: spectra:sp_type(), Value :: dynamic()) ->
+-spec prim_type_to_json(Type :: #sp_simple_type{}, Value :: dynamic()) ->
     {ok, json:encode_value()} | {error, [spectra:error()]}.
 prim_type_to_json(#sp_simple_type{type = Type} = T, Value) ->
     case check_type_to_json(Type, Value) of
@@ -189,12 +191,14 @@ prim_type_to_json(#sp_simple_type{type = Type} = T, Value) ->
                 Type =:= string orelse
                 Type =:= nonempty_string
         ->
-            Params = spectra_type:parameters(T),
-            check_string_params(T, Params, NewValue);
+            case spectra_util:validate_string_params(T, NewValue) of
+                ok -> {ok, NewValue};
+                {error, _} = Err -> Err
+            end;
         {true, NewValue} ->
             {ok, NewValue};
-        {error, Reason} ->
-            {error, Reason};
+        {error, Ctx} ->
+            {error, [sp_error:type_mismatch(T, Value, Ctx)]};
         false ->
             {error, [sp_error:type_mismatch(T, Value)]}
     end.
@@ -252,20 +256,27 @@ list_to_json(TypeInfo, #sp_list{type = Type} = ListType, Data, Config) when is_l
 ) ->
     {ok, json:encode_value()} | {error, [spectra:error()]}.
 map_to_json(TypeInfo, #sp_map{fields = Fields}, Data, Config) ->
-    %% Check if this is an Elixir struct and remove __struct__ field for JSON serialization
-    DataWithoutStruct =
-        case maps:take('__struct__', Data) of
-            {_StructName, CleanData} ->
-                CleanData;
-            error ->
-                Data
+    DataForFields =
+        case has_struct_literal_field(Fields) of
+            true -> Data;
+            false -> maps:remove('__struct__', Data)
         end,
-    case map_fields_to_json(TypeInfo, Fields, DataWithoutStruct, Config) of
+    case map_fields_to_json(TypeInfo, Fields, DataForFields, Config) of
         {ok, MapFields} ->
             {ok, maps:from_list(MapFields)};
         {error, Errors} ->
             {error, Errors}
     end.
+
+-spec has_struct_literal_field([spectra:map_field()]) -> boolean().
+has_struct_literal_field(Fields) ->
+    lists:any(
+        fun
+            (#literal_map_field{name = '__struct__'}) -> true;
+            (_) -> false
+        end,
+        Fields
+    ).
 
 -spec map_fields_to_json(
     TypeInfo :: spectra:type_info(),
@@ -330,17 +341,16 @@ map_literal_field_to_json({TypeInfo, Data, Config}, Type, {FieldsAcc, ConsumedKe
         binary_name = BinaryFieldName,
         val_type = FieldType
     } = Type,
-    Missing = spectra_type:can_be_missing(TypeInfo, FieldType),
     case Data of
         #{FieldName := FieldData} ->
-            case {FieldData, Missing} of
-                {MissingValue, {true, MissingValue}} ->
+            case spectra_type:is_missing_value(TypeInfo, FieldType, FieldData, Config) of
+                true ->
                     {ok,
                         {
                             add_missing_field(BinaryFieldName, FieldsAcc, Config),
                             [FieldName | ConsumedKeys]
                         }};
-                _ ->
+                false ->
                     case to_json(TypeInfo, FieldType, FieldData, Config) of
                         {ok, FieldJson} ->
                             {ok,
@@ -353,14 +363,20 @@ map_literal_field_to_json({TypeInfo, Data, Config}, Type, {FieldsAcc, ConsumedKe
                     end
             end;
         #{} ->
-            case {Kind, Missing} of
-                {assoc, _} ->
+            case Kind of
+                assoc ->
                     {ok, {FieldsAcc, ConsumedKeys}};
-                {exact, {true, _}} ->
-                    {ok, {add_missing_field(BinaryFieldName, FieldsAcc, Config), ConsumedKeys}};
-                {exact, false} ->
-                    Remainder = maps:without(ConsumedKeys, Data),
-                    {error, [sp_error:missing_data(Type, Remainder, [FieldName])]}
+                exact ->
+                    case spectra_type:can_be_missing(TypeInfo, FieldType, Config) of
+                        {true, _} ->
+                            {ok, {
+                                add_missing_field(BinaryFieldName, FieldsAcc, Config),
+                                ConsumedKeys
+                            }};
+                        false ->
+                            Remainder = maps:without(ConsumedKeys, Data),
+                            {error, [sp_error:missing_data(Type, Remainder, [FieldName])]}
+                    end
             end
     end.
 
@@ -417,10 +433,10 @@ map_typed_field_to_json_list(TypeInfo, KeyType, ValueType, DataList, Config) ->
     Fun = fun({Key, Value}, {FieldsAcc, RemainingAcc}) ->
         case to_json(TypeInfo, KeyType, Key, Config) of
             {ok, KeyJson} ->
-                case {Value, spectra_type:can_be_missing(TypeInfo, ValueType)} of
-                    {MissingValue, {true, MissingValue}} ->
+                case spectra_type:is_missing_value(TypeInfo, ValueType, Value, Config) of
+                    true ->
                         {ok, {add_missing_field(KeyJson, FieldsAcc, Config), RemainingAcc}};
-                    _ ->
+                    false ->
                         case to_json(TypeInfo, ValueType, Value, Config) of
                             {ok, ValueJson} ->
                                 {ok, {
@@ -497,10 +513,10 @@ do_record_to_json(TypeInfo, RecFieldTypesWithData, Config) ->
         },
         FieldsAcc
     ) ->
-        case {RecordFieldData, spectra_type:can_be_missing(TypeInfo, FieldType)} of
-            {MissingValue, {true, MissingValue}} ->
+        case spectra_type:is_missing_value(TypeInfo, FieldType, RecordFieldData, Config) of
+            true ->
                 {ok, add_missing_field(BinaryFieldName, FieldsAcc, Config)};
-            _ ->
+            false ->
                 case to_json(TypeInfo, FieldType, RecordFieldData, Config) of
                     {ok, FieldJson} ->
                         {ok, [{BinaryFieldName, FieldJson} | FieldsAcc]};
@@ -570,7 +586,9 @@ do_from_json(
     of
         continue ->
             Type = spectra_type_info:get_type(TypeInfo, TypeName, Arity),
-            TypeWithoutVars0 = spectra_util:apply_args(TypeInfo, Type, Args),
+            TypeWithoutVars0 = spectra_type:propagate_params(
+                UserTypeRef, spectra_util:apply_args(TypeInfo, Type, Args)
+            ),
             TypeWithoutVars = spectra_abstract_code:apply_ref_meta(
                 TypeWithoutVars0, UserTypeRef#sp_user_type_ref.meta
             ),
@@ -637,27 +655,22 @@ do_from_json(_TypeInfo, #sp_simple_type{type = NotSupported} = T, _Value, _Confi
         NotSupported =:= none
 ->
     erlang:error({type_not_supported, T});
-do_from_json(_TypeInfo, #sp_simple_type{type = PrimaryType} = Type, Json, _Config) when
-    PrimaryType =:= binary orelse
-        PrimaryType =:= nonempty_binary orelse
-        PrimaryType =:= string orelse
-        PrimaryType =:= nonempty_string
-->
-    case check_type_from_json(PrimaryType, Json) of
-        {true, NewValue} ->
-            Params = spectra_type:parameters(Type),
-            check_string_params(Type, Params, NewValue);
-        {error, Reason} ->
-            {error, Reason};
-        false ->
-            {error, [sp_error:type_mismatch(Type, Json)]}
-    end;
 do_from_json(_TypeInfo, #sp_simple_type{type = PrimaryType} = Type, Json, _Config) ->
     case check_type_from_json(PrimaryType, Json) of
+        {true, NewValue} when
+            PrimaryType =:= binary orelse
+                PrimaryType =:= nonempty_binary orelse
+                PrimaryType =:= string orelse
+                PrimaryType =:= nonempty_string
+        ->
+            case spectra_util:validate_string_params(Type, NewValue) of
+                ok -> {ok, NewValue};
+                {error, _} = Err -> Err
+            end;
         {true, NewValue} ->
             {ok, NewValue};
-        {error, Reason} ->
-            {error, Reason};
+        {error, Ctx} ->
+            {error, [sp_error:type_mismatch(Type, Json, Ctx)]};
         false ->
             {error, [sp_error:type_mismatch(Type, Json)]}
     end;
@@ -772,22 +785,19 @@ list_from_json(TypeInfo, Type, Data, ListType, Config) when is_list(Data) ->
 list_from_json(_TypeInfo, _ListType, Data, Type, _Config) ->
     {error, [sp_error:type_mismatch(Type, Data)]}.
 
-string_from_json(Type, Json) ->
+-spec string_from_json(binary()) -> {true, string()} | {error, #{message := binary()}}.
+string_from_json(Json) ->
     case unicode:characters_to_list(Json) of
         StringValue when is_list(StringValue) ->
             {true, StringValue};
         _Other ->
-            {error, [
-                sp_error:type_mismatch(#sp_simple_type{type = Type}, Json, #{
-                    message => <<"unicode conversion failed">>
-                })
-            ]}
+            {error, #{message => <<"unicode conversion failed">>}}
     end.
 
 check_type_from_json(string, Json) when is_binary(Json) ->
-    string_from_json(string, Json);
+    string_from_json(Json);
 check_type_from_json(nonempty_string, Json) when is_binary(Json), byte_size(Json) > 0 ->
-    string_from_json(nonempty_string, Json);
+    string_from_json(Json);
 check_type_from_json(iodata, Json) when is_binary(Json) ->
     {true, Json};
 check_type_from_json(iolist, Json) when is_binary(Json) ->
@@ -811,9 +821,9 @@ check_type_to_json(iodata, Json) when is_list(Json) ->
 check_type_to_json(iolist, Json) when is_list(Json) ->
     iolist_to_json(Json);
 check_type_to_json(nonempty_string, Json) when is_list(Json), Json =/= [] ->
-    do_string_to_json(nonempty_string, Json);
+    do_string_to_json(Json);
 check_type_to_json(string, Json) when is_list(Json) ->
-    do_string_to_json(string, Json);
+    do_string_to_json(Json);
 check_type_to_json(Type, Json) ->
     check_type(Type, Json).
 
@@ -843,9 +853,9 @@ check_type(pos_integer, Json) when is_integer(Json) andalso Json > 0 ->
 check_type(neg_integer, Json) when is_integer(Json) andalso Json < 0 ->
     {true, Json};
 check_type(binary, Json) when is_binary(Json) ->
-    {true, Json};
+    validate_utf8_binary(Json);
 check_type(nonempty_binary, Json) when is_binary(Json), byte_size(Json) > 0 ->
-    {true, Json};
+    validate_utf8_binary(Json);
 check_type(atom, Json) when is_atom(Json) ->
     {true, Json};
 check_type(term, Json) ->
@@ -855,86 +865,27 @@ check_type(map, Json) when is_map(Json) ->
 check_type(_Type, _Json) ->
     false.
 
-do_string_to_json(Type, Json) ->
+-spec validate_utf8_binary(binary()) -> {true, binary()} | {error, #{message := binary()}}.
+validate_utf8_binary(Bin) ->
+    case unicode:characters_to_binary(Bin, utf8) of
+        ValidBin when is_binary(ValidBin) ->
+            {true, ValidBin};
+        {error, _, _} ->
+            {error, #{message => <<"invalid utf8">>}};
+        {incomplete, _, _} ->
+            {error, #{message => <<"incomplete utf8">>}}
+    end.
+
+-spec do_string_to_json(list()) -> {true, binary()} | {error, #{message := binary()}} | false.
+do_string_to_json(Json) ->
     try unicode:characters_to_binary(Json) of
         {Err, _, _} when Err =:= error orelse Err =:= incomplete ->
-            {error, [
-                sp_error:type_mismatch(#sp_simple_type{type = Type}, Json, #{
-                    message => <<"non printable">>
-                })
-            ]};
+            {error, #{message => <<"non printable">>}};
         Bin when is_binary(Bin) ->
             {true, Bin}
     catch
         error:badarg ->
-            {error, [sp_error:type_mismatch(#sp_simple_type{type = Type}, Json)]}
-    end.
-
--spec check_string_params(
-    Type :: #sp_simple_type{},
-    Params :: term(),
-    Value :: dynamic()
-) -> {ok, dynamic()} | {error, [spectra:error()]}.
-check_string_params(_Type, undefined, Value) ->
-    {ok, Value};
-check_string_params(Type, Params, Value) when is_map(Params) ->
-    spectra_util:fold_until_error(
-        fun
-            ({min_length, MinLen}, V) when is_integer(MinLen), MinLen >= 0 ->
-                case string:length(V) >= MinLen of
-                    true -> {ok, V};
-                    false -> {error, [sp_error:type_mismatch(Type, V, #{min_length => MinLen})]}
-                end;
-            ({max_length, MaxLen}, V) when is_integer(MaxLen), MaxLen >= 0 ->
-                case string:length(V) =< MaxLen of
-                    true -> {ok, V};
-                    false -> {error, [sp_error:type_mismatch(Type, V, #{max_length => MaxLen})]}
-                end;
-            ({pattern, Pat}, V) when is_binary(Pat) ->
-                case to_binary_for_pattern(Type, Pat, V) of
-                    {ok, Bin} ->
-                        try
-                            case re:run(Bin, Pat, [{capture, none}, unicode, ucp]) of
-                                match ->
-                                    {ok, V};
-                                nomatch ->
-                                    {error, [sp_error:type_mismatch(Type, V, #{pattern => Pat})]};
-                                {error, Reason} ->
-                                    erlang:error({invalid_string_pattern, Pat, Reason})
-                            end
-                        catch
-                            error:badarg ->
-                                erlang:error({invalid_string_pattern, Pat, badarg})
-                        end;
-                    {error, _} = Err ->
-                        Err
-                end;
-            ({format, _Format}, V) ->
-                %% format is schema-only metadata; no runtime validation
-                {ok, V};
-            ({Key, Val}, _V) ->
-                erlang:error({invalid_string_constraint, Key, Val})
-        end,
-        Value,
-        maps:to_list(Params)
-    );
-check_string_params(_Type, Params, _Value) when not is_map(Params) ->
-    erlang:error({invalid_string_constraints, Params}).
-
--spec to_binary_for_pattern(
-    Type :: #sp_simple_type{},
-    Pat :: binary(),
-    Value :: dynamic()
-) -> {ok, binary()} | {error, [spectra:error()]}.
-to_binary_for_pattern(Type, Pat, V) when is_binary(V) ->
-    case unicode:characters_to_binary(V) of
-        Bin when is_binary(Bin) -> {ok, Bin};
-        _ -> {error, [sp_error:type_mismatch(Type, V, #{pattern => Pat})]}
-    end;
-to_binary_for_pattern(Type, Pat, V) when is_list(V) ->
-    case unicode:characters_to_binary(V) of
-        Bin when is_binary(Bin) -> {ok, Bin};
-        _ -> {error, [sp_error:type_mismatch(Type, V, #{pattern => Pat})]}
+            false
     end.
 
 union(Fun, TypeInfo, #sp_union{types = Types} = T, Json, Config) ->
@@ -983,7 +934,12 @@ do_first(Fun, TypeInfo, [Type | Rest], Json, Config, ErrorsAcc) ->
 ) ->
     {ok, #{json:encode_value() => json:encode_value()}}
     | {error, [spectra:error()]}.
-map_from_json(TypeInfo, #sp_map{fields = MapFieldType, struct_name = StructName}, Json, Config) when
+map_from_json(
+    TypeInfo,
+    #sp_map{fields = MapFieldType, struct_name = StructName} = MapType,
+    Json,
+    Config
+) when
     is_map(Json)
 ->
     Defaults =
@@ -1018,7 +974,10 @@ map_from_json(TypeInfo, #sp_map{fields = MapFieldType, struct_name = StructName}
         {ok, {LiteralMapFields, ConsumedKeys}} ->
             case TypedFields of
                 [] ->
-                    BuildResult(LiteralMapFields);
+                    case check_unknown_fields_map(MapType, ConsumedKeys, Json, Config) of
+                        ok -> BuildResult(LiteralMapFields);
+                        {error, _} = Err -> Err
+                    end;
                 _ ->
                     %% Phase 2: Process typed fields with remaining JSON entries
                     RemainingJsonList = maps:to_list(maps:without(ConsumedKeys, Json)),
@@ -1030,8 +989,13 @@ map_from_json(TypeInfo, #sp_map{fields = MapFieldType, struct_name = StructName}
                             TypedFields
                         )
                     of
-                        {ok, {TypedMapFields, _FinalRemainingJsonList}} ->
-                            BuildResult(TypedMapFields ++ LiteralMapFields);
+                        {ok, {TypedMapFields, FinalRemainingJsonList}} ->
+                            case
+                                check_unknown_fields_list(MapType, FinalRemainingJsonList, Config)
+                            of
+                                ok -> BuildResult(TypedMapFields ++ LiteralMapFields);
+                                {error, _} = Err -> Err
+                            end;
                         {error, _} = Err ->
                             Err
                     end
@@ -1049,6 +1013,32 @@ map_from_json(_TypeInfo, MapType, Json, _Config) ->
     {[{atom() | integer(), dynamic()}], [binary()]}
 ) ->
     {ok, {[{atom() | integer(), dynamic()}], [binary()]}} | {error, [spectra:error()]}.
+map_literal_field_from_json(
+    {_TypeInfo, Json, _Defaults, _Config},
+    #literal_map_field{
+        kind = Kind,
+        name = '__struct__',
+        binary_name = BinaryName,
+        val_type = FieldType
+    } = Type,
+    {FieldsAcc, ConsumedKeys}
+) ->
+    case Json of
+        #{BinaryName := FieldData} ->
+            {error, [
+                sp_error:append_location(
+                    sp_error:type_mismatch(FieldType, FieldData, #{
+                        message => <<"reserved key">>
+                    }),
+                    '__struct__'
+                )
+            ]};
+        #{} when Kind =:= assoc ->
+            {ok, {FieldsAcc, ConsumedKeys}};
+        #{} ->
+            Remainder = maps:without(ConsumedKeys, Json),
+            {error, [sp_error:missing_data(Type, Remainder, ['__struct__'])]}
+    end;
 map_literal_field_from_json(
     {TypeInfo, Json, Defaults, Config},
     #literal_map_field{
@@ -1069,20 +1059,23 @@ map_literal_field_from_json(
                     {error, append_error_location(Errs, FieldName)}
             end;
         #{} ->
-            case {Kind, spectra_type:can_be_missing(TypeInfo, FieldType)} of
-                {assoc, _} ->
+            case Kind of
+                assoc ->
                     {ok, {FieldsAcc, ConsumedKeys}};
-                {exact, {true, MissingValue}} when Defaults =:= undefined ->
-                    {ok, {[{FieldName, MissingValue} | FieldsAcc], ConsumedKeys}};
-                {exact, {true, _}} ->
-                    {ok, {FieldsAcc, ConsumedKeys}};
-                {exact, false} ->
-                    case struct_default_value(Defaults, FieldName) of
-                        {ok, _} ->
+                exact ->
+                    case spectra_type:can_be_missing(TypeInfo, FieldType, Config) of
+                        {true, MissingValue} when Defaults =:= undefined ->
+                            {ok, {[{FieldName, MissingValue} | FieldsAcc], ConsumedKeys}};
+                        {true, _} ->
                             {ok, {FieldsAcc, ConsumedKeys}};
-                        error ->
-                            Remainder = maps:without(ConsumedKeys, Json),
-                            {error, [sp_error:missing_data(Type, Remainder, [FieldName])]}
+                        false ->
+                            case struct_default_value(Defaults, FieldName) of
+                                {ok, _} ->
+                                    {ok, {FieldsAcc, ConsumedKeys}};
+                                error ->
+                                    Remainder = maps:without(ConsumedKeys, Json),
+                                    {error, [sp_error:missing_data(Type, Remainder, [FieldName])]}
+                            end
                     end
             end
     end.
@@ -1090,9 +1083,9 @@ map_literal_field_from_json(
 -spec map_typed_field_from_json(
     {spectra:type_info(), spectra:sp_config()},
     #typed_map_field{},
-    {[{dynamic(), dynamic()}], [{json:encode_value(), json:decode_value()}]}
+    {[{dynamic(), dynamic()}], [{binary(), json:decode_value()}]}
 ) ->
-    {ok, {[{dynamic(), dynamic()}], [{json:encode_value(), json:decode_value()}]}}
+    {ok, {[{dynamic(), dynamic()}], [{binary(), json:decode_value()}]}}
     | {error, [spectra:error()]}.
 map_typed_field_from_json(
     {TypeInfo, Config},
@@ -1209,7 +1202,9 @@ from_json_map_key(
     of
         continue ->
             Type = spectra_type_info:get_type(TypeInfo, TypeName, Arity),
-            TypeWithoutVars0 = spectra_util:apply_args(TypeInfo, Type, Args),
+            TypeWithoutVars0 = spectra_type:propagate_params(
+                UserTypeRef, spectra_util:apply_args(TypeInfo, Type, Args)
+            ),
             TypeWithoutVars = spectra_abstract_code:apply_ref_meta(
                 TypeWithoutVars0, UserTypeRef#sp_user_type_ref.meta
             ),
@@ -1278,7 +1273,10 @@ record_from_json(
 ) ->
     {ok, dynamic()} | {error, [spectra:error()]}.
 do_record_from_json(
-    TypeInfo, #sp_rec{name = RecordName, fields = RecordInfo, meta = Meta}, Json, Config
+    TypeInfo,
+    #sp_rec{name = RecordName, fields = RecordInfo, meta = Meta} = RecType,
+    Json,
+    Config
 ) when
     is_map(Json)
 ->
@@ -1306,7 +1304,7 @@ do_record_from_json(
                                 {error, Errs2}
                         end;
                     #{} ->
-                        case spectra_type:can_be_missing(TypeInfo, FieldType) of
+                        case spectra_type:can_be_missing(TypeInfo, FieldType, Config) of
                             {true, MissingValue} ->
                                 {ok, {[MissingValue | FieldsAcc], ConsumedFields}};
                             false ->
@@ -1317,11 +1315,72 @@ do_record_from_json(
         end
     end,
     case spectra_util:fold_until_error(Fun, {[], []}, RecordInfo) of
-        {ok, {Fields, _}} ->
-            {ok, list_to_tuple([RecordName | lists:reverse(Fields)])};
-        % TODO: Add config option to optionally error on extra fields
+        {ok, {Fields, ConsumedFields}} ->
+            case check_unknown_fields_map(RecType, ConsumedFields, Json, Config) of
+                ok -> {ok, list_to_tuple([RecordName | lists:reverse(Fields)])};
+                {error, _} = Err -> Err
+            end;
         {error, Errs} ->
             {error, Errs}
     end;
 do_record_from_json(_TypeInfo, Type, Json, _Config) ->
     {error, [sp_error:type_mismatch(Type, Json)]}.
+
+-spec check_unknown_fields_map(
+    #sp_rec{} | #sp_map{},
+    [binary()],
+    #{binary() => json:decode_value()},
+    spectra:sp_config()
+) -> ok | {error, [spectra:error()]}.
+check_unknown_fields_map(_Type, _ConsumedKeys, _Json, #sp_config{unknown_fields = ignore}) ->
+    ok;
+check_unknown_fields_map(
+    Type, ConsumedKeys, Json, #sp_config{unknown_fields = reject} = Config
+) ->
+    case all_keys_consumed(Type, ConsumedKeys, Json) of
+        true ->
+            ok;
+        false ->
+            check_unknown_fields_list(
+                Type, maps:to_list(maps:without(ConsumedKeys, Json)), Config
+            )
+    end.
+
+-spec all_keys_consumed(
+    #sp_rec{} | #sp_map{},
+    [binary()],
+    #{binary() => json:decode_value()}
+) -> boolean().
+all_keys_consumed(#sp_rec{}, ConsumedKeys, Json) ->
+    map_size(Json) =:= length(ConsumedKeys);
+all_keys_consumed(#sp_map{}, ConsumedKeys, Json) ->
+    Len = length(ConsumedKeys),
+    map_size(Json) =:= Len andalso all_distinct(ConsumedKeys, Len).
+
+-spec all_distinct([binary()], non_neg_integer()) -> boolean().
+all_distinct(List, Len) when Len =< 16 ->
+    no_duplicates(List);
+all_distinct(List, Len) ->
+    length(lists:usort(List)) =:= Len.
+
+-spec no_duplicates([binary()]) -> boolean().
+no_duplicates([]) ->
+    true;
+no_duplicates([H | T]) ->
+    not lists:member(H, T) andalso no_duplicates(T).
+
+-spec check_unknown_fields_list(
+    #sp_rec{} | #sp_map{},
+    [{binary(), json:decode_value()}],
+    spectra:sp_config()
+) -> ok | {error, [spectra:error()]}.
+check_unknown_fields_list(_Type, _RemainingList, #sp_config{unknown_fields = ignore}) ->
+    ok;
+check_unknown_fields_list(_Type, [], _Config) ->
+    ok;
+check_unknown_fields_list(Type, RemainingList, #sp_config{unknown_fields = reject}) ->
+    Errors = [
+        sp_error:unknown_field(Type, Value, [Key])
+     || {Key, Value} <- lists:sort(RemainingList)
+    ],
+    {error, Errors}.

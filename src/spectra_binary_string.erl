@@ -37,7 +37,7 @@ and converts it to the corresponding Erlang value.
 -spec from_binary_string(
     TypeInfo :: spectra:type_info(),
     Type :: spectra:sp_type(),
-    BinaryString :: binary(),
+    BinaryString :: dynamic(),
     Opts :: spectra:binary_string_decode_opts(),
     Config :: spectra:sp_config()
 ) ->
@@ -58,7 +58,9 @@ from_binary_string(
     of
         continue ->
             Type = spectra_type_info:get_type(TypeInfo, N, Arity),
-            TypeWithoutVars = spectra_util:apply_args(TypeInfo, Type, Args),
+            TypeWithoutVars = spectra_type:propagate_params(
+                UserTypeRef, spectra_util:apply_args(TypeInfo, Type, Args)
+            ),
             from_binary_string(TypeInfo, TypeWithoutVars, BinaryString, Opts, Config);
         Result ->
             Result
@@ -113,8 +115,23 @@ from_binary_string(
         NotSupported =:= none
 ->
     erlang:error({type_not_supported, T});
-from_binary_string(_TypeInfo, #sp_simple_type{type = PrimaryType}, BinaryString, _Opts, _Config) ->
-    convert_binary_string_to_type(PrimaryType, BinaryString);
+from_binary_string(
+    _TypeInfo, #sp_simple_type{type = PrimaryType} = Type, BinaryString, _Opts, _Config
+) ->
+    case convert_binary_string_to_type(PrimaryType, BinaryString) of
+        {ok, Value} when
+            PrimaryType =:= binary orelse
+                PrimaryType =:= nonempty_binary orelse
+                PrimaryType =:= string orelse
+                PrimaryType =:= nonempty_string
+        ->
+            case spectra_util:validate_string_params(Type, Value) of
+                ok -> {ok, Value};
+                {error, _} = Err -> Err
+            end;
+        Other ->
+            Other
+    end;
 from_binary_string(
     _TypeInfo,
     #sp_range{
@@ -135,11 +152,25 @@ from_binary_string(
         {error, Reason} ->
             {error, Reason}
     end;
-from_binary_string(_TypeInfo, #sp_literal{value = Literal}, BinaryString, _Opts, _Config) ->
-    try_convert_binary_string_to_literal(Literal, BinaryString);
+from_binary_string(_TypeInfo, #sp_literal{} = Type, BinaryString, _Opts, _Config) ->
+    try_convert_binary_string_to_literal(Type, BinaryString);
 from_binary_string(TypeInfo, #sp_union{} = Type, BinaryString, Opts, Config) ->
     union(fun from_binary_string/5, TypeInfo, Type, BinaryString, Opts, Config);
 from_binary_string(_TypeInfo, #sp_rec{} = T, _BinaryString, _Opts, _Config) ->
+    erlang:error({type_not_supported, T});
+from_binary_string(_TypeInfo, #sp_map{} = T, _BinaryString, _Opts, _Config) ->
+    erlang:error({type_not_supported, T});
+from_binary_string(_TypeInfo, #sp_list{} = T, _BinaryString, _Opts, _Config) ->
+    erlang:error({type_not_supported, T});
+from_binary_string(_TypeInfo, #sp_nonempty_list{} = T, _BinaryString, _Opts, _Config) ->
+    erlang:error({type_not_supported, T});
+from_binary_string(_TypeInfo, #sp_tuple{} = T, _BinaryString, _Opts, _Config) ->
+    erlang:error({type_not_supported, T});
+from_binary_string(_TypeInfo, #sp_function{} = T, _BinaryString, _Opts, _Config) ->
+    erlang:error({type_not_supported, T});
+from_binary_string(_TypeInfo, #sp_maybe_improper_list{} = T, _BinaryString, _Opts, _Config) ->
+    erlang:error({type_not_supported, T});
+from_binary_string(_TypeInfo, #sp_nonempty_improper_list{} = T, _BinaryString, _Opts, _Config) ->
     erlang:error({type_not_supported, T});
 from_binary_string(_TypeInfo, Type, BinaryString, _Opts, _Config) ->
     {error, [sp_error:type_mismatch(Type, BinaryString)]}.
@@ -188,7 +219,9 @@ to_binary_string(
     of
         continue ->
             Type = spectra_type_info:get_type(TypeInfo, TypeName, Arity),
-            TypeWithoutVars = spectra_util:apply_args(TypeInfo, Type, Args),
+            TypeWithoutVars = spectra_type:propagate_params(
+                UserTypeRef, spectra_util:apply_args(TypeInfo, Type, Args)
+            ),
             to_binary_string(TypeInfo, TypeWithoutVars, Data, Opts, Config);
         Result ->
             Result
@@ -209,8 +242,10 @@ to_binary_string(
         continue ->
             RemoteTypeInfo = spectra_module_types:get(Module, Config),
             RemoteType = spectra_type_info:get_type(RemoteTypeInfo, TypeName, TypeArity),
-            TypeWithoutVars = spectra_util:apply_args(RemoteTypeInfo, RemoteType, Args),
-            to_binary_string(RemoteTypeInfo, TypeWithoutVars, Data, Opts, Config);
+            TypeResolved = spectra_type:propagate_params(
+                RemoteRef, spectra_util:apply_args(RemoteTypeInfo, RemoteType, Args)
+            ),
+            to_binary_string(RemoteTypeInfo, TypeResolved, Data, Opts, Config);
         Result ->
             Result
     end;
@@ -237,8 +272,21 @@ to_binary_string(_TypeInfo, #sp_simple_type{type = NotSupported} = T, _Data, _Op
         NotSupported =:= none
 ->
     erlang:error({type_not_supported, T});
-to_binary_string(_TypeInfo, #sp_simple_type{type = PrimaryType}, Data, _Opts, _Config) ->
-    convert_type_to_binary_string(PrimaryType, Data);
+to_binary_string(_TypeInfo, #sp_simple_type{type = PrimaryType} = Type, Data, _Opts, _Config) ->
+    case convert_type_to_binary_string(PrimaryType, Data) of
+        {ok, BinaryString} when
+            PrimaryType =:= binary orelse
+                PrimaryType =:= nonempty_binary orelse
+                PrimaryType =:= string orelse
+                PrimaryType =:= nonempty_string
+        ->
+            case spectra_util:validate_string_params(Type, BinaryString) of
+                ok -> {ok, BinaryString};
+                {error, _} = Err -> Err
+            end;
+        Other ->
+            Other
+    end;
 to_binary_string(
     _TypeInfo,
     #sp_range{
@@ -265,12 +313,26 @@ to_binary_string(TypeInfo, #sp_union{} = Type, Data, Opts, Config) ->
     union_to_binary_string(TypeInfo, Type, Data, Opts, Config);
 to_binary_string(_TypeInfo, #sp_rec{} = T, _Data, _Opts, _Config) ->
     erlang:error({type_not_supported, T});
+to_binary_string(_TypeInfo, #sp_map{} = T, _Data, _Opts, _Config) ->
+    erlang:error({type_not_supported, T});
+to_binary_string(_TypeInfo, #sp_list{} = T, _Data, _Opts, _Config) ->
+    erlang:error({type_not_supported, T});
+to_binary_string(_TypeInfo, #sp_nonempty_list{} = T, _Data, _Opts, _Config) ->
+    erlang:error({type_not_supported, T});
+to_binary_string(_TypeInfo, #sp_tuple{} = T, _Data, _Opts, _Config) ->
+    erlang:error({type_not_supported, T});
+to_binary_string(_TypeInfo, #sp_function{} = T, _Data, _Opts, _Config) ->
+    erlang:error({type_not_supported, T});
+to_binary_string(_TypeInfo, #sp_maybe_improper_list{} = T, _Data, _Opts, _Config) ->
+    erlang:error({type_not_supported, T});
+to_binary_string(_TypeInfo, #sp_nonempty_improper_list{} = T, _Data, _Opts, _Config) ->
+    erlang:error({type_not_supported, T});
 to_binary_string(_TypeInfo, Type, Data, _Opts, _Config) ->
     {error, [sp_error:type_mismatch(Type, Data)]}.
 
 %% INTERNAL
 
--spec convert_binary_string_to_type(Type :: spectra:simple_types(), BinaryString :: binary()) ->
+-spec convert_binary_string_to_type(Type :: spectra:simple_types(), BinaryString :: dynamic()) ->
     {ok, dynamic()} | {error, [spectra:error()]}.
 convert_binary_string_to_type(Type, BinaryString) when is_binary(BinaryString) ->
     do_convert_binary_string_to_type(Type, BinaryString);
@@ -384,58 +446,28 @@ do_convert_binary_string_to_type(Type, BinaryString) ->
     {error, [sp_error:type_mismatch(#sp_simple_type{type = Type}, BinaryString)]}.
 
 -spec try_convert_binary_string_to_literal(
-    Literal :: spectra:literal_value(), BinaryString :: binary()
+    Type :: #sp_literal{}, BinaryString :: dynamic()
 ) ->
-    {ok, dynamic()} | {error, [spectra:error()]}.
-try_convert_binary_string_to_literal(Literal, BinaryString) when is_boolean(Literal) ->
-    case convert_binary_string_to_type(boolean, BinaryString) of
-        {ok, Literal} ->
-            {ok, Literal};
-        {ok, _Other} ->
-            {error, [
-                sp_error:type_mismatch(
-                    #sp_literal{value = Literal, binary_value = atom_to_binary(Literal, utf8)},
-                    BinaryString
-                )
-            ]};
-        {error, Reason} ->
-            {error, Reason}
-    end;
-try_convert_binary_string_to_literal(Literal, BinaryString) when is_atom(Literal) ->
-    case convert_binary_string_to_type(atom, BinaryString) of
-        {ok, Literal} ->
-            {ok, Literal};
-        {ok, _Other} ->
-            {error, [
-                sp_error:type_mismatch(
-                    #sp_literal{value = Literal, binary_value = atom_to_binary(Literal, utf8)},
-                    BinaryString
-                )
-            ]};
-        {error, Reason} ->
-            {error, Reason}
-    end;
-try_convert_binary_string_to_literal(Literal, BinaryString) when is_integer(Literal) ->
+    {ok, spectra:literal_value()} | {error, [spectra:error()]}.
+try_convert_binary_string_to_literal(
+    #sp_literal{value = Literal, binary_value = BinaryValue}, BinaryString
+) when
+    (is_atom(Literal) orelse is_integer(Literal)),
+    is_binary(BinaryString),
+    BinaryString =:= BinaryValue
+->
+    {ok, Literal};
+try_convert_binary_string_to_literal(
+    #sp_literal{value = Literal} = Type, BinaryString
+) when is_integer(Literal), is_binary(BinaryString) ->
     case convert_binary_string_to_type(integer, BinaryString) of
         {ok, Literal} ->
             {ok, Literal};
-        {ok, _Other} ->
-            {error, [
-                sp_error:type_mismatch(
-                    #sp_literal{value = Literal, binary_value = integer_to_binary(Literal)},
-                    BinaryString
-                )
-            ]};
-        {error, Reason} ->
-            {error, Reason}
+        _ ->
+            {error, [sp_error:type_mismatch(Type, BinaryString)]}
     end;
-try_convert_binary_string_to_literal(Literal, BinaryString) ->
-    {error, [
-        sp_error:type_mismatch(
-            #sp_literal{value = Literal, binary_value = <<>>},
-            BinaryString
-        )
-    ]}.
+try_convert_binary_string_to_literal(#sp_literal{} = Type, BinaryString) ->
+    {error, [sp_error:type_mismatch(Type, BinaryString)]}.
 
 union(Fun, TypeInfo, #sp_union{types = Types} = T, BinaryString, Opts, Config) ->
     case do_first(Fun, TypeInfo, Types, BinaryString, Opts, Config, []) of
@@ -483,19 +515,25 @@ convert_type_to_binary_string(atom, Data) when is_atom(Data) ->
 convert_type_to_binary_string(atom, Data) ->
     {error, [sp_error:type_mismatch(#sp_simple_type{type = atom}, Data)]};
 convert_type_to_binary_string(string, Data) when is_list(Data) ->
-    case unicode:characters_to_binary(Data) of
+    try unicode:characters_to_binary(Data) of
         DataBinary when is_binary(DataBinary) ->
             {ok, DataBinary};
         _Other ->
+            {error, [sp_error:type_mismatch(#sp_simple_type{type = string}, Data)]}
+    catch
+        error:badarg ->
             {error, [sp_error:type_mismatch(#sp_simple_type{type = string}, Data)]}
     end;
 convert_type_to_binary_string(string, Data) ->
     {error, [sp_error:type_mismatch(#sp_simple_type{type = string}, Data)]};
 convert_type_to_binary_string(nonempty_string, Data) when is_list(Data), Data =/= [] ->
-    case unicode:characters_to_binary(Data) of
-        DataBinary when is_binary(DataBinary) ->
+    try unicode:characters_to_binary(Data) of
+        DataBinary when is_binary(DataBinary), DataBinary =/= <<>> ->
             {ok, DataBinary};
         _Other ->
+            {error, [sp_error:type_mismatch(#sp_simple_type{type = nonempty_string}, Data)]}
+    catch
+        error:badarg ->
             {error, [sp_error:type_mismatch(#sp_simple_type{type = nonempty_string}, Data)]}
     end;
 convert_type_to_binary_string(nonempty_string, Data) ->
@@ -527,21 +565,10 @@ convert_type_to_binary_string(Type, Data) ->
 
 -spec try_convert_literal_to_binary_string(Literal :: #sp_literal{}, Data :: dynamic()) ->
     {ok, binary()} | {error, [spectra:error()]}.
-try_convert_literal_to_binary_string(#sp_literal{value = Literal}, Literal) when is_atom(Literal) ->
-    {ok, atom_to_binary(Literal, utf8)};
-try_convert_literal_to_binary_string(#sp_literal{value = Literal}, Literal) when
-    is_integer(Literal)
-->
-    {ok, integer_to_binary(Literal)};
-try_convert_literal_to_binary_string(#sp_literal{value = Literal}, Literal) when
-    is_boolean(Literal)
-->
-    if
-        Literal ->
-            {ok, <<"true">>};
-        true ->
-            {ok, <<"false">>}
-    end;
+try_convert_literal_to_binary_string(
+    #sp_literal{value = Literal, binary_value = BinaryValue}, Literal
+) when is_atom(Literal) orelse is_integer(Literal) ->
+    {ok, BinaryValue};
 try_convert_literal_to_binary_string(#sp_literal{} = Type, Data) ->
     {error, [sp_error:type_mismatch(Type, Data)]}.
 

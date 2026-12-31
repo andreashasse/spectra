@@ -26,6 +26,10 @@
 -type aliased_bool_literal_key_map() :: #{bool_key_union() => binary()}.
 -type int_literal_union_key_map() :: #{1 | 2 => binary()}.
 -type nil_or_atom_key_map() :: #{nil | atom() => binary()}.
+-type name() :: binary().
+-spectra(#{type_parameters => #{min_length => 3}}).
+-type long_name() :: name().
+-type constrained_alias_key_map() :: #{long_name() => binary()}.
 
 %%====================================================================
 %% decode Tests - JSON binary to Erlang term
@@ -207,4 +211,12 @@ decode_nil_or_atom_key_map_test() ->
     ?assertEqual(
         {ok, #{nil => <<"x">>, foo => <<"y">>}},
         spectra:decode(json, ?MODULE, nil_or_atom_key_map, <<"{\"nil\":\"x\",\"foo\":\"y\"}">>)
+    ).
+
+decode_constrained_alias_key_map_test() ->
+    ?assertEqual(
+        {ok, #{<<"abc">> => <<"x">>}},
+        spectra:decode(
+            json, ?MODULE, constrained_alias_key_map, <<"{\"abc\":\"x\",\"a\":\"y\"}">>
+        )
     ).

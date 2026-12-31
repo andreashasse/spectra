@@ -33,7 +33,7 @@ and converts it to the corresponding Erlang value.
 -spec from_string(
     TypeInfo :: spectra:type_info(),
     Type :: spectra:sp_type(),
-    String :: list(),
+    String :: dynamic(),
     Config :: spectra:sp_config()
 ) ->
     {ok, dynamic()} | {error, [spectra:error()]}.
@@ -52,7 +52,9 @@ from_string(
     of
         continue ->
             Type = spectra_type_info:get_type(TypeInfo, TypeName, Arity),
-            TypeWithoutVars = spectra_util:apply_args(TypeInfo, Type, Args),
+            TypeWithoutVars = spectra_type:propagate_params(
+                UserTypeRef, spectra_util:apply_args(TypeInfo, Type, Args)
+            ),
             from_string(TypeInfo, TypeWithoutVars, String, Config);
         Result ->
             Result
@@ -82,8 +84,10 @@ from_string(
         continue ->
             RemoteTypeInfo = spectra_module_types:get(Module, Config),
             RemoteType = spectra_type_info:get_type(RemoteTypeInfo, TypeName, TypeArity),
-            TypeWithoutVars = spectra_util:apply_args(RemoteTypeInfo, RemoteType, Args),
-            from_string(RemoteTypeInfo, TypeWithoutVars, String, Config);
+            TypeResolved = spectra_type:propagate_params(
+                RemoteRef, spectra_util:apply_args(RemoteTypeInfo, RemoteType, Args)
+            ),
+            from_string(RemoteTypeInfo, TypeResolved, String, Config);
         Result ->
             Result
     end;
@@ -96,8 +100,21 @@ from_string(_TypeInfo, #sp_simple_type{type = NotSupported} = T, _String, _Confi
         NotSupported =:= none
 ->
     erlang:error({type_not_supported, T});
-from_string(_TypeInfo, #sp_simple_type{type = PrimaryType}, String, _Config) ->
-    convert_string_to_type(PrimaryType, String);
+from_string(_TypeInfo, #sp_simple_type{type = PrimaryType} = Type, String, _Config) ->
+    case convert_string_to_type(PrimaryType, String) of
+        {ok, Value} when
+            PrimaryType =:= binary orelse
+                PrimaryType =:= nonempty_binary orelse
+                PrimaryType =:= string orelse
+                PrimaryType =:= nonempty_string
+        ->
+            case spectra_util:validate_string_params(Type, Value) of
+                ok -> {ok, Value};
+                {error, _} = Err -> Err
+            end;
+        Other ->
+            Other
+    end;
 from_string(
     _TypeInfo,
     #sp_range{
@@ -117,11 +134,25 @@ from_string(
         {error, Reason} ->
             {error, Reason}
     end;
-from_string(_TypeInfo, #sp_literal{value = Literal}, String, _Config) ->
-    try_convert_string_to_literal(Literal, String);
+from_string(_TypeInfo, #sp_literal{} = Type, String, _Config) ->
+    try_convert_string_to_literal(Type, String);
 from_string(TypeInfo, #sp_union{} = Type, String, Config) ->
     union(fun from_string/4, TypeInfo, Type, String, Config);
 from_string(_TypeInfo, #sp_rec{} = T, _String, _Config) ->
+    erlang:error({type_not_supported, T});
+from_string(_TypeInfo, #sp_map{} = T, _String, _Config) ->
+    erlang:error({type_not_supported, T});
+from_string(_TypeInfo, #sp_list{} = T, _String, _Config) ->
+    erlang:error({type_not_supported, T});
+from_string(_TypeInfo, #sp_nonempty_list{} = T, _String, _Config) ->
+    erlang:error({type_not_supported, T});
+from_string(_TypeInfo, #sp_tuple{} = T, _String, _Config) ->
+    erlang:error({type_not_supported, T});
+from_string(_TypeInfo, #sp_function{} = T, _String, _Config) ->
+    erlang:error({type_not_supported, T});
+from_string(_TypeInfo, #sp_maybe_improper_list{} = T, _String, _Config) ->
+    erlang:error({type_not_supported, T});
+from_string(_TypeInfo, #sp_nonempty_improper_list{} = T, _String, _Config) ->
     erlang:error({type_not_supported, T});
 from_string(_TypeInfo, Type, String, _Config) ->
     {error, [sp_error:type_mismatch(Type, String)]}.
@@ -165,7 +196,9 @@ to_string(
     of
         continue ->
             Type = spectra_type_info:get_type(TypeInfo, TypeName, Arity),
-            TypeWithoutVars = spectra_util:apply_args(TypeInfo, Type, Args),
+            TypeWithoutVars = spectra_type:propagate_params(
+                UserTypeRef, spectra_util:apply_args(TypeInfo, Type, Args)
+            ),
             to_string(TypeInfo, TypeWithoutVars, Data, Config);
         Result ->
             Result
@@ -195,8 +228,10 @@ to_string(
         continue ->
             RemoteTypeInfo = spectra_module_types:get(Module, Config),
             RemoteType = spectra_type_info:get_type(RemoteTypeInfo, TypeName, TypeArity),
-            TypeWithoutVars = spectra_util:apply_args(RemoteTypeInfo, RemoteType, Args),
-            to_string(RemoteTypeInfo, TypeWithoutVars, Data, Config);
+            TypeResolved = spectra_type:propagate_params(
+                RemoteRef, spectra_util:apply_args(RemoteTypeInfo, RemoteType, Args)
+            ),
+            to_string(RemoteTypeInfo, TypeResolved, Data, Config);
         Result ->
             Result
     end;
@@ -209,8 +244,21 @@ to_string(_TypeInfo, #sp_simple_type{type = NotSupported} = T, _Data, _Config) w
         NotSupported =:= none
 ->
     erlang:error({type_not_supported, T});
-to_string(_TypeInfo, #sp_simple_type{type = PrimaryType}, Data, _Config) ->
-    convert_type_to_string(PrimaryType, Data);
+to_string(_TypeInfo, #sp_simple_type{type = PrimaryType} = Type, Data, _Config) ->
+    case convert_type_to_string(PrimaryType, Data) of
+        {ok, String} when
+            PrimaryType =:= binary orelse
+                PrimaryType =:= nonempty_binary orelse
+                PrimaryType =:= string orelse
+                PrimaryType =:= nonempty_string
+        ->
+            case spectra_util:validate_string_params(Type, String) of
+                ok -> {ok, String};
+                {error, _} = Err -> Err
+            end;
+        Other ->
+            Other
+    end;
 to_string(
     _TypeInfo,
     #sp_range{
@@ -230,11 +278,25 @@ to_string(
         {error, Reason} ->
             {error, Reason}
     end;
-to_string(_TypeInfo, #sp_literal{value = Literal}, Data, _Config) ->
-    try_convert_literal_to_string(Literal, Data);
+to_string(_TypeInfo, #sp_literal{} = Type, Data, _Config) ->
+    try_convert_literal_to_string(Type, Data);
 to_string(TypeInfo, #sp_union{} = Type, Data, Config) ->
     union(fun to_string/4, TypeInfo, Type, Data, Config);
 to_string(_TypeInfo, #sp_rec{} = T, _Data, _Config) ->
+    erlang:error({type_not_supported, T});
+to_string(_TypeInfo, #sp_map{} = T, _Data, _Config) ->
+    erlang:error({type_not_supported, T});
+to_string(_TypeInfo, #sp_list{} = T, _Data, _Config) ->
+    erlang:error({type_not_supported, T});
+to_string(_TypeInfo, #sp_nonempty_list{} = T, _Data, _Config) ->
+    erlang:error({type_not_supported, T});
+to_string(_TypeInfo, #sp_tuple{} = T, _Data, _Config) ->
+    erlang:error({type_not_supported, T});
+to_string(_TypeInfo, #sp_function{} = T, _Data, _Config) ->
+    erlang:error({type_not_supported, T});
+to_string(_TypeInfo, #sp_maybe_improper_list{} = T, _Data, _Config) ->
+    erlang:error({type_not_supported, T});
+to_string(_TypeInfo, #sp_nonempty_improper_list{} = T, _Data, _Config) ->
     erlang:error({type_not_supported, T});
 to_string(_TypeInfo, Type, Data, _Config) ->
     {error, [sp_error:type_mismatch(Type, Data)]}.
@@ -242,7 +304,7 @@ to_string(_TypeInfo, Type, Data, _Config) ->
 %% INTERNAL
 -spec convert_string_to_type(
     Type :: spectra:simple_types(),
-    String :: string()
+    String :: dynamic()
 ) ->
     {ok, dynamic()} | {error, [spectra:error()]}.
 convert_string_to_type(Type, String) when is_atom(Type), is_list(String) ->
@@ -250,7 +312,7 @@ convert_string_to_type(Type, String) when is_atom(Type), is_list(String) ->
 convert_string_to_type(Type, NotString) ->
     {error, [sp_error:type_mismatch(#sp_simple_type{type = Type}, NotString)]}.
 
--spec do_convert_string_to_type(Type :: spectra:simple_types(), String :: string()) ->
+-spec do_convert_string_to_type(Type :: spectra:simple_types(), String :: list()) ->
     {ok, dynamic()} | {error, [spectra:error()]}.
 do_convert_string_to_type(integer, String) ->
     try
@@ -287,15 +349,25 @@ do_convert_string_to_type(atom, String) ->
             {error, [sp_error:type_mismatch(#sp_simple_type{type = atom}, String)]}
     end;
 do_convert_string_to_type(string, String) ->
-    {ok, String};
+    list_to_charlist(string, String);
 do_convert_string_to_type(nonempty_string, String) when String =/= [] ->
-    {ok, String};
+    case list_to_charlist(nonempty_string, String) of
+        {ok, []} ->
+            {error, [sp_error:type_mismatch(#sp_simple_type{type = nonempty_string}, String)]};
+        Other ->
+            Other
+    end;
 do_convert_string_to_type(nonempty_string, []) ->
     {error, [sp_error:type_mismatch(#sp_simple_type{type = nonempty_string}, [])]};
 do_convert_string_to_type(binary, String) ->
     encode_utf8_binary(binary, String);
 do_convert_string_to_type(nonempty_binary, String) when String =/= [] ->
-    encode_utf8_binary(nonempty_binary, String);
+    case encode_utf8_binary(nonempty_binary, String) of
+        {ok, <<>>} ->
+            {error, [sp_error:type_mismatch(#sp_simple_type{type = nonempty_binary}, String)]};
+        Other ->
+            Other
+    end;
 do_convert_string_to_type(nonempty_binary, []) ->
     {error, [sp_error:type_mismatch(#sp_simple_type{type = nonempty_binary}, [])]};
 do_convert_string_to_type(non_neg_integer, String) ->
@@ -328,57 +400,24 @@ do_convert_string_to_type(neg_integer, String) ->
 do_convert_string_to_type(Type, String) ->
     {error, [sp_error:type_mismatch(#sp_simple_type{type = Type}, String)]}.
 
--spec try_convert_string_to_literal(Literal :: spectra:literal_value(), String :: string()) ->
-    {ok, dynamic()} | {error, [spectra:error()]}.
-try_convert_string_to_literal(Literal, String) when is_boolean(Literal) ->
-    case convert_string_to_type(boolean, String) of
-        {ok, Literal} ->
-            {ok, Literal};
-        {ok, _Other} ->
-            {error, [
-                sp_error:type_mismatch(
-                    #sp_literal{value = Literal, binary_value = atom_to_binary(Literal, utf8)},
-                    String
-                )
-            ]};
-        {error, Reason} ->
-            {error, Reason}
+-spec try_convert_string_to_literal(Type :: #sp_literal{}, String :: dynamic()) ->
+    {ok, spectra:literal_value()} | {error, [spectra:error()]}.
+try_convert_string_to_literal(#sp_literal{value = Literal} = Type, String) when
+    is_atom(Literal), is_list(String)
+->
+    case atom_to_list(Literal) =:= String of
+        true -> {ok, Literal};
+        false -> {error, [sp_error:type_mismatch(Type, String)]}
     end;
-try_convert_string_to_literal(Literal, String) when is_atom(Literal) ->
-    case convert_string_to_type(atom, String) of
-        {ok, Literal} ->
-            {ok, Literal};
-        {ok, _Other} ->
-            {error, [
-                sp_error:type_mismatch(
-                    #sp_literal{value = Literal, binary_value = atom_to_binary(Literal, utf8)},
-                    String
-                )
-            ]};
-        {error, Reason} ->
-            {error, Reason}
-    end;
-try_convert_string_to_literal(Literal, String) when is_integer(Literal) ->
+try_convert_string_to_literal(#sp_literal{value = Literal} = Type, String) when
+    is_integer(Literal), is_list(String)
+->
     case convert_string_to_type(integer, String) of
-        {ok, Literal} ->
-            {ok, Literal};
-        {ok, _Other} ->
-            {error, [
-                sp_error:type_mismatch(
-                    #sp_literal{value = Literal, binary_value = integer_to_binary(Literal)},
-                    String
-                )
-            ]};
-        {error, Reason} ->
-            {error, Reason}
+        {ok, Literal} -> {ok, Literal};
+        _ -> {error, [sp_error:type_mismatch(Type, String)]}
     end;
-try_convert_string_to_literal(Literal, String) ->
-    {error, [
-        sp_error:type_mismatch(
-            #sp_literal{value = Literal, binary_value = <<>>},
-            String
-        )
-    ]}.
+try_convert_string_to_literal(#sp_literal{} = Type, String) ->
+    {error, [sp_error:type_mismatch(Type, String)]}.
 
 union(Fun, TypeInfo, #sp_union{types = Types} = T, String, Config) ->
     case do_first(Fun, TypeInfo, Types, String, Config, []) of
@@ -432,7 +471,12 @@ convert_type_to_string(string, Data) when is_list(Data) ->
 convert_type_to_string(string, Data) ->
     {error, [sp_error:type_mismatch(#sp_simple_type{type = string}, Data)]};
 convert_type_to_string(nonempty_string, Data) when is_list(Data), Data =/= [] ->
-    list_to_charlist(nonempty_string, Data);
+    case list_to_charlist(nonempty_string, Data) of
+        {ok, []} ->
+            {error, [sp_error:type_mismatch(#sp_simple_type{type = nonempty_string}, Data)]};
+        Other ->
+            Other
+    end;
 convert_type_to_string(nonempty_string, Data) ->
     {error, [sp_error:type_mismatch(#sp_simple_type{type = nonempty_string}, Data)]};
 convert_type_to_string(binary, Data) when is_binary(Data) ->
@@ -482,10 +526,10 @@ decode_utf8_binary(Type, Data) ->
             ]}
     end.
 
--spec encode_utf8_binary(binary | nonempty_binary, string()) ->
+-spec encode_utf8_binary(binary | nonempty_binary, list()) ->
     {ok, binary()} | {error, [spectra:error()]}.
 encode_utf8_binary(Type, String) ->
-    case unicode:characters_to_binary(String, utf8) of
+    try unicode:characters_to_binary(String, utf8) of
         Bin when is_binary(Bin) ->
             {ok, Bin};
         {error, Encoded, Rest} ->
@@ -504,12 +548,15 @@ encode_utf8_binary(Type, String) ->
                     #{reason => incomplete_codepoints, encoded => Encoded, rest => Rest}
                 )
             ]}
+    catch
+        error:badarg ->
+            {error, [sp_error:type_mismatch(#sp_simple_type{type = Type}, String)]}
     end.
 
 -spec list_to_charlist(string | nonempty_string, list()) ->
     {ok, string()} | {error, [spectra:error()]}.
 list_to_charlist(Type, Data) ->
-    case unicode:characters_to_list(Data) of
+    try unicode:characters_to_list(Data) of
         Chars when is_list(Chars) ->
             {ok, Chars};
         {error, Decoded, Rest} ->
@@ -528,25 +575,16 @@ list_to_charlist(Type, Data) ->
                     #{reason => incomplete_unicode, decoded => Decoded, rest => Rest}
                 )
             ]}
+    catch
+        error:badarg ->
+            {error, [sp_error:type_mismatch(#sp_simple_type{type = Type}, Data)]}
     end.
 
--spec try_convert_literal_to_string(Literal :: spectra:literal_value(), Data :: dynamic()) ->
+-spec try_convert_literal_to_string(Type :: #sp_literal{}, Data :: dynamic()) ->
     {ok, string()} | {error, [spectra:error()]}.
-try_convert_literal_to_string(Literal, Literal) when is_atom(Literal) ->
+try_convert_literal_to_string(#sp_literal{value = Literal}, Literal) when is_atom(Literal) ->
     {ok, atom_to_list(Literal)};
-try_convert_literal_to_string(Literal, Literal) when is_integer(Literal) ->
+try_convert_literal_to_string(#sp_literal{value = Literal}, Literal) when is_integer(Literal) ->
     {ok, integer_to_list(Literal)};
-try_convert_literal_to_string(Literal, Literal) when is_boolean(Literal) ->
-    if
-        Literal ->
-            {ok, "true"};
-        true ->
-            {ok, "false"}
-    end;
-try_convert_literal_to_string(Literal, Data) ->
-    {error, [
-        sp_error:type_mismatch(
-            #sp_literal{value = Literal, binary_value = <<>>},
-            Data
-        )
-    ]}.
+try_convert_literal_to_string(#sp_literal{} = Type, Data) ->
+    {error, [sp_error:type_mismatch(Type, Data)]}.

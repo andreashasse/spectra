@@ -8,7 +8,8 @@
     map_until_error/2,
     normalize_type_ref/2,
     type_replace_vars/3,
-    record_replace_vars/2
+    record_replace_vars/2,
+    validate_string_params/2
 ]).
 
 -ignore_xref([test_abs_code/1]).
@@ -182,54 +183,34 @@ normalize_type_ref(TypeInfo, Atom) ->
     NamedTypes :: #{atom() => spectra:sp_type()}
 ) ->
     spectra:sp_type().
-type_replace_vars(_TypeInfo, #sp_var{name = Name}, NamedTypes) ->
+type_replace_vars(_TypeInfo, #sp_var{name = Name, meta = VarMeta}, NamedTypes) ->
     case NamedTypes of
         #{Name := Type} ->
-            Type;
+            merge_meta(Type, VarMeta);
         #{} ->
             erlang:error({type_variable_not_found, Name})
     end;
-type_replace_vars(TypeInfo, #sp_type_with_variables{type = Type}, NamedTypes) ->
-    case Type of
-        #sp_union{types = UnionTypes, meta = Meta} ->
-            #sp_union{
-                types =
-                    lists:map(
-                        fun(UnionType) ->
-                            type_replace_vars(TypeInfo, UnionType, NamedTypes)
-                        end,
-                        UnionTypes
-                    ),
-                meta = Meta
-            };
-        #sp_map{fields = Fields} = Map ->
-            Map#sp_map{
-                fields =
-                    lists:map(
-                        fun
-                            (#literal_map_field{val_type = FieldType} = Field) ->
-                                Field#literal_map_field{
-                                    val_type = type_replace_vars(TypeInfo, FieldType, NamedTypes)
-                                };
-                            (#typed_map_field{key_type = KeyType, val_type = ValueType} = Field) ->
-                                Field#typed_map_field{
-                                    key_type = type_replace_vars(TypeInfo, KeyType, NamedTypes),
-                                    val_type = type_replace_vars(TypeInfo, ValueType, NamedTypes)
-                                }
-                        end,
-                        Fields
-                    )
-            };
-        #sp_rec_ref{record_name = RecordName, field_types = RefFieldTypes, meta = RefMeta} ->
-            {ok, #sp_rec{fields = Fields} = Rec} = spectra_type_info:find_record(
-                TypeInfo, RecordName
-            ),
-            NewRec0 = Rec#sp_rec{fields = record_replace_vars(Fields, RefFieldTypes)},
-            NewRec = spectra_abstract_code:apply_ref_meta(NewRec0, RefMeta),
-            type_replace_vars(TypeInfo, NewRec, NamedTypes);
-        _ ->
-            type_replace_vars(TypeInfo, Type, NamedTypes)
-    end;
+type_replace_vars(TypeInfo, #sp_type_with_variables{type = Type, meta = Meta}, NamedTypes) ->
+    Replaced = type_replace_vars(TypeInfo, Type, NamedTypes),
+    merge_meta(Replaced, Meta);
+type_replace_vars(TypeInfo, #sp_map{fields = Fields} = Map, NamedTypes) ->
+    Map#sp_map{
+        fields =
+            lists:map(
+                fun
+                    (#literal_map_field{val_type = FieldType} = Field) ->
+                        Field#literal_map_field{
+                            val_type = type_replace_vars(TypeInfo, FieldType, NamedTypes)
+                        };
+                    (#typed_map_field{key_type = KeyType, val_type = ValueType} = Field) ->
+                        Field#typed_map_field{
+                            key_type = type_replace_vars(TypeInfo, KeyType, NamedTypes),
+                            val_type = type_replace_vars(TypeInfo, ValueType, NamedTypes)
+                        }
+                end,
+                Fields
+            )
+    };
 type_replace_vars(TypeInfo, #sp_rec{fields = Fields} = Rec, NamedTypes) ->
     Rec#sp_rec{
         fields =
@@ -242,36 +223,202 @@ type_replace_vars(TypeInfo, #sp_rec{fields = Fields} = Rec, NamedTypes) ->
                 Fields
             )
     };
-type_replace_vars(TypeInfo, #sp_list{type = ItemType, meta = Meta}, NamedTypes) ->
-    #sp_list{
-        type = type_replace_vars(TypeInfo, ItemType, NamedTypes),
-        meta = Meta
+type_replace_vars(TypeInfo, #sp_rec_ref{field_types = FieldTypes} = RecRef, NamedTypes) ->
+    RecRef#sp_rec_ref{
+        field_types = [
+            {FieldName, type_replace_vars(TypeInfo, FieldType, NamedTypes)}
+         || {FieldName, FieldType} <- FieldTypes
+        ]
     };
-type_replace_vars(TypeInfo, #sp_nonempty_list{type = ItemType, meta = Meta}, NamedTypes) ->
-    #sp_nonempty_list{
-        type = type_replace_vars(TypeInfo, ItemType, NamedTypes),
-        meta = Meta
-    };
-type_replace_vars(TypeInfo, #sp_union{types = Types, meta = Meta}, NamedTypes) ->
-    #sp_union{
-        types =
-            lists:map(
-                fun(T) -> type_replace_vars(TypeInfo, T, NamedTypes) end,
-                Types
-            ),
-        meta = Meta
+type_replace_vars(TypeInfo, #sp_user_type_ref{variables = Variables} = UserTypeRef, NamedTypes) ->
+    UserTypeRef#sp_user_type_ref{
+        variables = lists:map(
+            fun(Var) -> type_replace_vars(TypeInfo, Var, NamedTypes) end,
+            Variables
+        )
     };
 type_replace_vars(
-    TypeInfo, #sp_remote_type{mfargs = {Module, TypeName, Args}, meta = Meta}, NamedTypes
+    TypeInfo, #sp_remote_type{mfargs = {Module, TypeName, Args}} = RemoteType, NamedTypes
 ) ->
-    % Replace variables in Args with their actual types from NamedTypes
     ResolvedArgs = lists:map(
         fun(Arg) -> type_replace_vars(TypeInfo, Arg, NamedTypes) end,
         Args
     ),
-    % Return the remote type with resolved args, preserving module context and meta
-    #sp_remote_type{
-        mfargs = {Module, TypeName, ResolvedArgs}, arity = length(ResolvedArgs), meta = Meta
+    RemoteType#sp_remote_type{
+        mfargs = {Module, TypeName, ResolvedArgs}, arity = length(ResolvedArgs)
     };
-type_replace_vars(_TypeInfo, Type, #{}) ->
+type_replace_vars(_TypeInfo, #sp_tuple{fields = any} = Tuple, _NamedTypes) ->
+    Tuple;
+type_replace_vars(TypeInfo, #sp_tuple{fields = Fields} = Tuple, NamedTypes) when is_list(Fields) ->
+    Tuple#sp_tuple{
+        fields = lists:map(
+            fun(Field) -> type_replace_vars(TypeInfo, Field, NamedTypes) end,
+            Fields
+        )
+    };
+type_replace_vars(TypeInfo, #sp_function{args = any, return = Return} = Func, NamedTypes) ->
+    Func#sp_function{return = type_replace_vars(TypeInfo, Return, NamedTypes)};
+type_replace_vars(TypeInfo, #sp_function{args = Args, return = Return} = Func, NamedTypes) when
+    is_list(Args)
+->
+    Func#sp_function{
+        args = lists:map(
+            fun(Arg) -> type_replace_vars(TypeInfo, Arg, NamedTypes) end,
+            Args
+        ),
+        return = type_replace_vars(TypeInfo, Return, NamedTypes)
+    };
+type_replace_vars(TypeInfo, #sp_union{types = Types} = Union, NamedTypes) ->
+    Union#sp_union{
+        types =
+            lists:map(
+                fun(T) -> type_replace_vars(TypeInfo, T, NamedTypes) end,
+                Types
+            )
+    };
+type_replace_vars(TypeInfo, #sp_list{type = ItemType} = List, NamedTypes) ->
+    List#sp_list{
+        type = type_replace_vars(TypeInfo, ItemType, NamedTypes)
+    };
+type_replace_vars(TypeInfo, #sp_nonempty_list{type = ItemType} = List, NamedTypes) ->
+    List#sp_nonempty_list{
+        type = type_replace_vars(TypeInfo, ItemType, NamedTypes)
+    };
+type_replace_vars(
+    TypeInfo, #sp_maybe_improper_list{elements = Elements, tail = Tail} = List, NamedTypes
+) ->
+    List#sp_maybe_improper_list{
+        elements = type_replace_vars(TypeInfo, Elements, NamedTypes),
+        tail = type_replace_vars(TypeInfo, Tail, NamedTypes)
+    };
+type_replace_vars(
+    TypeInfo, #sp_nonempty_improper_list{elements = Elements, tail = Tail} = List, NamedTypes
+) ->
+    List#sp_nonempty_improper_list{
+        elements = type_replace_vars(TypeInfo, Elements, NamedTypes),
+        tail = type_replace_vars(TypeInfo, Tail, NamedTypes)
+    };
+type_replace_vars(_TypeInfo, #sp_simple_type{} = Type, _NamedTypes) ->
+    Type;
+type_replace_vars(_TypeInfo, #sp_literal{} = Type, _NamedTypes) ->
+    Type;
+type_replace_vars(_TypeInfo, #sp_range{} = Type, _NamedTypes) ->
     Type.
+
+-spec merge_meta(spectra:sp_type(), spectra:sp_type_meta()) -> spectra:sp_type().
+merge_meta(Type, ExtraMeta) when map_size(ExtraMeta) =:= 0 ->
+    Type;
+merge_meta(Type, ExtraMeta) ->
+    BaseMeta = spectra_type:get_meta(Type),
+    Merged0 = maps:merge(BaseMeta, ExtraMeta),
+    Merged =
+        case {BaseMeta, ExtraMeta} of
+            {#{doc := BaseDoc}, #{doc := ExtraDoc}} ->
+                Merged0#{doc => maps:merge(BaseDoc, ExtraDoc)};
+            {_, #{doc := ExtraDoc}} when map_size(ExtraDoc) =:= 0 ->
+                maps:remove(doc, Merged0);
+            _ ->
+                Merged0
+        end,
+    spectra_type:set_meta(Type, Merged).
+
+-spec validate_string_params(
+    Type :: #sp_simple_type{},
+    Value :: binary() | string()
+) -> ok | {error, [spectra:error()]}.
+validate_string_params(Type, Value) ->
+    case spectra_type:parameters(Type) of
+        undefined ->
+            ok;
+        Params when is_map(Params) ->
+            case
+                fold_until_error(
+                    fun(Param, V) -> validate_string_param(Type, Param, V) end,
+                    Value,
+                    maps:to_list(Params)
+                )
+            of
+                {ok, _} -> ok;
+                {error, _} = Err -> Err
+            end;
+        Params ->
+            erlang:error({invalid_string_constraints, Params})
+    end.
+
+-spec validate_string_param(
+    Type :: #sp_simple_type{},
+    Param :: {term(), term()},
+    Value :: binary() | string()
+) -> {ok, binary() | string()} | {error, [spectra:error()]}.
+validate_string_param(Type, {min_length, MinLen}, V) when is_integer(MinLen), MinLen >= 0 ->
+    case codepoint_length(V) of
+        {ok, Len} when Len >= MinLen ->
+            {ok, V};
+        {ok, _Len} ->
+            {error, [sp_error:type_mismatch(Type, V, #{min_length => MinLen})]};
+        error ->
+            {error, [sp_error:type_mismatch(Type, V, #{message => <<"invalid utf8">>})]}
+    end;
+validate_string_param(Type, {max_length, MaxLen}, V) when is_integer(MaxLen), MaxLen >= 0 ->
+    case codepoint_length(V) of
+        {ok, Len} when Len =< MaxLen ->
+            {ok, V};
+        {ok, _Len} ->
+            {error, [sp_error:type_mismatch(Type, V, #{max_length => MaxLen})]};
+        error ->
+            {error, [sp_error:type_mismatch(Type, V, #{message => <<"invalid utf8">>})]}
+    end;
+validate_string_param(Type, {pattern, Pat}, V) when is_binary(Pat) ->
+    case to_binary_for_pattern(Type, Pat, V) of
+        {ok, Bin} ->
+            try
+                case re:run(Bin, Pat, [{capture, none}, unicode, ucp]) of
+                    match ->
+                        {ok, V};
+                    nomatch ->
+                        {error, [sp_error:type_mismatch(Type, V, #{pattern => Pat})]};
+                    {error, Reason} ->
+                        erlang:error({invalid_string_pattern, Pat, Reason})
+                end
+            catch
+                error:badarg ->
+                    erlang:error({invalid_string_pattern, Pat, badarg})
+            end;
+        {error, _} = Err ->
+            Err
+    end;
+validate_string_param(_Type, {format, _Format}, V) ->
+    %% format is schema-only metadata; no runtime validation
+    {ok, V};
+validate_string_param(_Type, {Key, Val}, _V) ->
+    erlang:error({invalid_string_constraint, Key, Val}).
+
+-spec codepoint_length(binary() | string()) -> {ok, non_neg_integer()} | error.
+codepoint_length(Bin) when is_binary(Bin) ->
+    count_utf8_codepoints(Bin, 0);
+codepoint_length(Str) when is_list(Str) ->
+    {ok, length(Str)}.
+
+-spec count_utf8_codepoints(binary(), non_neg_integer()) -> {ok, non_neg_integer()} | error.
+count_utf8_codepoints(<<>>, Acc) ->
+    {ok, Acc};
+count_utf8_codepoints(<<_/utf8, Rest/binary>>, Acc) ->
+    count_utf8_codepoints(Rest, Acc + 1);
+count_utf8_codepoints(_Invalid, _Acc) ->
+    error.
+
+-spec to_binary_for_pattern(
+    Type :: #sp_simple_type{},
+    Pat :: binary(),
+    Value :: dynamic()
+) -> {ok, binary()} | {error, [spectra:error()]}.
+to_binary_for_pattern(Type, Pat, V) when is_binary(V) ->
+    case unicode:characters_to_binary(V) of
+        Bin when is_binary(Bin) -> {ok, Bin};
+        _ -> {error, [sp_error:type_mismatch(Type, V, #{pattern => Pat})]}
+    end;
+to_binary_for_pattern(Type, Pat, V) when is_list(V) ->
+    case unicode:characters_to_binary(V) of
+        Bin when is_binary(Bin) -> {ok, Bin};
+        _ -> {error, [sp_error:type_mismatch(Type, V, #{pattern => Pat})]}
+    end.

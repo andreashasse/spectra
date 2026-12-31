@@ -24,6 +24,11 @@
 -type float_key_map_assoc() :: #{float() => integer()}.
 -type float_key_map_exact() :: #{float() := integer()}.
 -type nil_or_atom_key_map() :: #{nil | atom() => binary()}.
+-type only_true() :: true.
+-type bool_key_map() :: #{true | false => binary()}.
+-type aliased_true_key_map() :: #{only_true() => binary()}.
+-type bool_or_atom_key_map() :: #{true | active => binary()}.
+-type nil_or_active_key_map() :: #{nil | active => binary()}.
 
 %% Typed map fields whose key is a remote type
 -type local_remote_key_map() :: #{other:label() => binary()}.
@@ -160,6 +165,30 @@ schema_nil_or_atom_key_map_test() ->
             additionalProperties => #{type => <<"string">>}
         },
         spectra:schema(json_schema, ?MODULE, {type, nil_or_atom_key_map, 0}, [pre_encoded])
+    ).
+
+schema_literal_key_names_are_strings_test() ->
+    lists:foreach(
+        fun({Type, Keys}) ->
+            Schema = spectra:schema(json_schema, ?MODULE, {type, Type, 0}, [pre_encoded]),
+            ?assertMatch(
+                #{propertyNames := #{type := <<"string">>, enum := Keys}}, Schema, Type
+            ),
+            lists:foreach(
+                fun(Key) ->
+                    Json = json:encode(#{Key => <<"x">>}),
+                    {ok, Decoded} = spectra:decode(json, ?MODULE, Type, iolist_to_binary(Json)),
+                    ?assertEqual(1, map_size(Decoded))
+                end,
+                Keys
+            )
+        end,
+        [
+            {bool_key_map, [<<"true">>, <<"false">>]},
+            {aliased_true_key_map, [<<"true">>]},
+            {bool_or_atom_key_map, [<<"true">>, <<"active">>]},
+            {nil_or_active_key_map, [<<"nil">>, <<"active">>]}
+        ]
     ).
 
 %%====================================================================

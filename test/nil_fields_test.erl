@@ -29,6 +29,24 @@
 -type maybe_remote_name() :: unicode:unicode_binary() | nil.
 -record(tally, {count :: maybe_count(), status :: maybe_status(), counts :: [maybe_count()]}).
 -type tally() :: #tally{}.
+-type maybe_int_both() :: integer() | undefined | nil.
+-type maybe_status_both() :: active | inactive | undefined | nil.
+-type missing_only() :: undefined | nil.
+-type alias_undefined() :: undefined.
+-type alias_nil() :: nil.
+-type aliased_missing_only() :: alias_undefined() | alias_nil().
+-record(both_missing_rec, {
+    num :: maybe_int_both(),
+    status :: maybe_status_both(),
+    only_null :: missing_only(),
+    aliased_null :: aliased_missing_only(),
+    nums :: [maybe_int_both()]
+}).
+-type both_missing_rec() :: #both_missing_rec{}.
+-type aliased_maybe_int() :: integer() | alias_undefined().
+-type aliased_maybe_status() :: active | inactive | alias_undefined().
+-type both_missing_map() :: #{exact_num := maybe_int_both(), opt_num => maybe_int_both()}.
+-type both_missing_typed_map() :: #{binary() => maybe_int_both()}.
 -type team() :: #{
     lead := contact(),
     members := [profile()],
@@ -103,12 +121,16 @@ default_test_() ->
             fun nullable_top_level_value_validates_against_schema/0,
             fun nullable_alias_field_has_single_null/0,
             fun parameter_and_header_schemas_exclude_null/0,
-            fun body_allows_null_where_parameter_of_same_type_does_not/0
+            fun body_allows_null_where_parameter_of_same_type_does_not/0,
+            fun both_missing_and_missing_only_default/0,
+            fun both_missing_parameters_and_headers/0
         ]),
         with_nil_fields(omit_or_null, [
             fun default_schema_allows_null_for_optional_fields/0,
             fun default_encoding_omits_missing_values/0,
-            fun default_per_call_null_writes_null/0
+            fun default_per_call_null_writes_null/0,
+            fun both_missing_and_missing_only_default/0,
+            fun both_missing_parameters_and_headers/0
         ])
     ].
 
@@ -333,7 +355,9 @@ omit_test_() ->
         fun omit_encoding_omits_missing_values/0,
         fun omit_per_call_null_raises_badarg/0,
         fun omit_top_level_schema_is_unchanged/0,
-        fun parameter_and_header_schemas_exclude_null/0
+        fun parameter_and_header_schemas_exclude_null/0,
+        fun both_missing_and_missing_only_omit/0,
+        fun both_missing_parameters_and_headers/0
     ]).
 
 omit_top_level_schema_is_unchanged() ->
@@ -375,7 +399,7 @@ omit_schema_is_unchanged() ->
     assert_json_schema(
         <<
             "{\"type\":\"object\",\"$schema\":\"https://json-schema.org/draft/2020-12/schema\","
-            "\"additionalProperties\":false,\"required\":[\"name\"],\"properties\":{"
+            "\"required\":[\"name\"],\"properties\":{"
             "\"bio\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},"
             "\"nickname\":{\"type\":\"string\"}}}"
         >>,
@@ -391,7 +415,7 @@ omit_schema_is_unchanged() ->
     assert_json_schema(
         <<
             "{\"type\":\"object\",\"$schema\":\"https://json-schema.org/draft/2020-12/schema\","
-            "\"additionalProperties\":false,\"properties\":{"
+            "\"properties\":{"
             "\"score\":{\"anyOf\":[{\"type\":\"integer\"},{\"type\":\"string\"}]},"
             "\"status\":{\"type\":\"string\",\"enum\":[\"active\",\"inactive\"]},"
             "\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}"
@@ -401,14 +425,14 @@ omit_schema_is_unchanged() ->
     assert_json_schema(
         <<
             "{\"type\":\"object\",\"$schema\":\"https://json-schema.org/draft/2020-12/schema\","
-            "\"additionalProperties\":false,\"required\":[\"labels\",\"members\",\"lead\"],"
+            "\"required\":[\"labels\",\"members\",\"lead\"],"
             "\"properties\":{\"backup\":{\"type\":\"object\",\"required\":[\"name\"],"
             "\"properties\":{\"name\":{\"type\":\"string\"},\"phone\":{\"type\":\"string\"}}},"
             "\"labels\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"}},"
             "\"lead\":{\"type\":\"object\",\"required\":[\"name\"],"
             "\"properties\":{\"name\":{\"type\":\"string\"},\"phone\":{\"type\":\"string\"}}},"
             "\"members\":{\"type\":\"array\",\"items\":{\"type\":\"object\","
-            "\"additionalProperties\":false,\"required\":[\"name\"],\"properties\":{"
+            "\"required\":[\"name\"],\"properties\":{"
             "\"bio\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},"
             "\"nickname\":{\"type\":\"string\"}}}},"
             "\"status\":{\"type\":\"string\",\"enum\":[\"active\",\"inactive\"]}}}"
@@ -623,7 +647,9 @@ null_test_() ->
         fun nullable_top_level_value_validates_against_schema/0,
         fun nullable_alias_field_has_single_null/0,
         fun parameter_and_header_schemas_exclude_null/0,
-        fun body_allows_null_where_parameter_of_same_type_does_not/0
+        fun body_allows_null_where_parameter_of_same_type_does_not/0,
+        fun both_missing_and_missing_only_null/0,
+        fun both_missing_parameters_and_headers/0
     ]).
 
 null_record_field_is_encoded_as_null() ->
@@ -828,7 +854,7 @@ webhook_nil_fields_test_() ->
             fun null_webhooks_share_plain_schema_name/0,
             fun null_webhook_headers_exclude_null/0,
             fun null_webhook_responses_keep_plain_schema/0,
-            fun null_webhook_list_payload_is_inline/0,
+            fun null_webhook_list_payload_uses_ref_and_gets_nullable_component/0,
             fun null_webhook_remote_payload_gets_own_schema_when_type_is_mixed/0,
             fun null_webhook_suffixed_name_clash_raises/0,
             fun webhook_nil_fields_rejects_other_values/0
@@ -893,8 +919,7 @@ null_payment_schema() ->
                 <<"properties">> => #{
                     <<"name">> => #{<<"type">> => <<"string">>},
                     <<"email">> => Nullable
-                },
-                <<"additionalProperties">> => false
+                }
             }
         }
     }.
@@ -1004,24 +1029,76 @@ null_webhook_responses_keep_plain_schema() ->
     ?assertEqual([<<"id">>, <<"payer">>], lists:sort(maps:get(<<"required">>, Plain))),
     validate_openapi(Spec).
 
-null_webhook_list_payload_is_inline() ->
+null_webhook_list_payload_uses_ref_and_gets_nullable_component() ->
+    ListBody = #sp_list{type = #sp_remote_type{mfargs = {?MODULE, payment, []}, arity = 0}},
     Webhook = spectra_openapi:with_nil_fields(
         spectra_openapi:with_request_body(
-            spectra_openapi:webhook(<<"namesDone">>, post),
-            ?MODULE,
-            #sp_list{type = #sp_remote_type{mfargs = {?MODULE, maybe_phone, []}, arity = 0}}
+            spectra_openapi:webhook(<<"paymentsDone">>, post), ?MODULE, ListBody
         ),
         null
     ),
     Endpoint = spectra_openapi:add_response(
-        spectra_openapi:endpoint(get, <<"/phone">>),
+        spectra_openapi:endpoint(get, <<"/payment">>),
         spectra_openapi:response_with_body(
-            spectra_openapi:response(200, <<"A phone">>), ?MODULE, {type, maybe_phone, 0}
+            spectra_openapi:response(200, <<"A payment">>), ?MODULE, {type, payment, 0}
         )
     ),
-    Spec = json_roundtrip(payments_openapi([Endpoint], [Webhook])),
-    ?assertEqual([<<"MaybePhone0">>], maps:keys(components(Spec))),
-    validate_openapi(Spec).
+    MixedSpec = json_roundtrip(payments_openapi([Endpoint], [Webhook])),
+    #{
+        <<"webhooks">> := #{
+            <<"paymentsDone">> := #{
+                <<"post">> := #{
+                    <<"requestBody">> := #{
+                        <<"content">> := #{
+                            <<"application/json">> := #{<<"schema">> := MixedBodySchema}
+                        }
+                    }
+                }
+            }
+        }
+    } = MixedSpec,
+    ?assertEqual(
+        #{
+            <<"type">> => <<"array">>,
+            <<"items">> => #{<<"$ref">> => <<"#/components/schemas/Payment0Nullable">>}
+        },
+        MixedBodySchema
+    ),
+    ?assertEqual(
+        [<<"Payment0">>, <<"Payment0Nullable">>], lists:sort(maps:keys(components(MixedSpec)))
+    ),
+    #{<<"Payment0">> := PlainComp, <<"Payment0Nullable">> := NullComp} = components(MixedSpec),
+    ?assertEqual([<<"id">>, <<"payer">>], lists:sort(maps:get(<<"required">>, PlainComp))),
+    ?assertEqual(sorted_required(null_payment_schema()), sorted_required(NullComp)),
+    validate_openapi(MixedSpec),
+
+    NullOnlySpec = json_roundtrip(payments_openapi([], [Webhook])),
+    #{
+        <<"webhooks">> := #{
+            <<"paymentsDone">> := #{
+                <<"post">> := #{
+                    <<"requestBody">> := #{
+                        <<"content">> := #{
+                            <<"application/json">> := #{<<"schema">> := NullOnlyBodySchema}
+                        }
+                    }
+                }
+            }
+        }
+    } = NullOnlySpec,
+    ?assertEqual(
+        #{
+            <<"type">> => <<"array">>,
+            <<"items">> => #{<<"$ref">> => <<"#/components/schemas/Payment0">>}
+        },
+        NullOnlyBodySchema
+    ),
+    ?assertEqual([<<"Payment0">>], maps:keys(components(NullOnlySpec))),
+    ?assertEqual(
+        sorted_required(null_payment_schema()),
+        sorted_required(maps:get(<<"Payment0">>, components(NullOnlySpec)))
+    ),
+    validate_openapi(NullOnlySpec).
 
 null_webhook_remote_payload_gets_own_schema_when_type_is_mixed() ->
     Webhook = spectra_openapi:with_nil_fields(
@@ -1106,3 +1183,219 @@ assert_openapi_badarg(Fun, ExpectedMessage) ->
             ),
             ?assertNotEqual(nomatch, string:find(Formatted, ExpectedMessage))
     end.
+
+both_missing_and_missing_only_default() ->
+    IntSchema = #{type => [<<"integer">>, <<"null">>]},
+    StatusSchema = #{
+        anyOf => [
+            #{type => <<"string">>, enum => [<<"active">>, <<"inactive">>]},
+            #{type => <<"null">>}
+        ]
+    },
+    RecSchema = assert_both_missing_schemas(IntSchema, StatusSchema, [<<"nums">>]),
+    ?assertEqual(1, count_nulls(RecSchema, <<"num">>)),
+    ?assertEqual(1, count_nulls(RecSchema, <<"status">>)),
+    assert_both_missing_encoded(omit, []),
+    assert_both_missing_encoded(null, [{nil_fields, null}]).
+
+both_missing_and_missing_only_omit() ->
+    IntSchema = #{type => <<"integer">>},
+    StatusSchema = #{type => <<"string">>, enum => [<<"active">>, <<"inactive">>]},
+    assert_both_missing_schemas(IntSchema, StatusSchema, [<<"nums">>]),
+    assert_both_missing_encoded(omit, []).
+
+both_missing_and_missing_only_null() ->
+    IntSchema = #{type => [<<"integer">>, <<"null">>]},
+    StatusSchema = #{
+        anyOf => [
+            #{type => <<"string">>, enum => [<<"active">>, <<"inactive">>]},
+            #{type => <<"null">>}
+        ]
+    },
+    Required = [<<"aliased_null">>, <<"num">>, <<"nums">>, <<"only_null">>, <<"status">>],
+    RecSchema = assert_both_missing_schemas(IntSchema, StatusSchema, Required),
+    ?assertEqual(1, count_nulls(RecSchema, <<"num">>)),
+    ?assertEqual(1, count_nulls(RecSchema, <<"status">>)),
+    assert_both_missing_encoded(null, []).
+
+assert_both_missing_schemas(IntSchema, StatusSchema, ExpectedRequired) ->
+    SchemaUrl = <<"https://json-schema.org/draft/2020-12/schema">>,
+    NullSchema = #{type => <<"null">>},
+    WithUrl = fun(S) -> S#{'$schema' => SchemaUrl} end,
+    ?assertEqual(WithUrl(IntSchema), schema(maybe_int_both)),
+    ?assertEqual(WithUrl(IntSchema), schema(aliased_maybe_int)),
+    ?assertEqual(WithUrl(StatusSchema), schema(maybe_status_both)),
+    ?assertEqual(WithUrl(StatusSchema), schema(aliased_maybe_status)),
+    ?assertEqual(WithUrl(NullSchema), schema(missing_only)),
+    ?assertEqual(WithUrl(NullSchema), schema(aliased_missing_only)),
+    RecSchema = schema(both_missing_rec),
+    ?assertEqual(
+        WithUrl(#{
+            type => <<"object">>,
+            properties => #{
+                <<"num">> => IntSchema,
+                <<"status">> => StatusSchema,
+                <<"only_null">> => NullSchema,
+                <<"aliased_null">> => NullSchema,
+                <<"nums">> => #{
+                    type => <<"array">>,
+                    items => #{type => [<<"integer">>, <<"null">>]}
+                }
+            }
+        }),
+        maps:remove(required, RecSchema)
+    ),
+    ?assertEqual(ExpectedRequired, lists:sort(maps:get(required, RecSchema))),
+    lists:foreach(
+        fun(Type) -> json_schema_validator_helper:validate_or_skip(schema(Type)) end,
+        [
+            maybe_int_both,
+            aliased_maybe_int,
+            maybe_status_both,
+            aliased_maybe_status,
+            missing_only,
+            aliased_missing_only,
+            both_missing_rec,
+            both_missing_map,
+            both_missing_typed_map
+        ]
+    ),
+    RecSchema.
+
+assert_both_missing_encoded(Mode, Options) ->
+    ExpectedRec =
+        case Mode of
+            omit ->
+                #{<<"nums">> => [1, null, null]};
+            null ->
+                #{
+                    <<"num">> => null,
+                    <<"status">> => null,
+                    <<"only_null">> => null,
+                    <<"aliased_null">> => null,
+                    <<"nums">> => [1, null, null]
+                }
+        end,
+    ExpectedMap =
+        case Mode of
+            omit -> #{};
+            null -> #{<<"exact_num">> => null, <<"opt_num">> => null}
+        end,
+    ExpectedTypedMap =
+        case Mode of
+            omit -> #{};
+            null -> #{<<"k">> => null}
+        end,
+    RecSchema = schema(both_missing_rec),
+    MapSchema = schema(both_missing_map),
+    TypedMapSchema = schema(both_missing_typed_map),
+    lists:foreach(
+        fun(Marker) ->
+            Rec = #both_missing_rec{
+                num = Marker,
+                status = Marker,
+                only_null = Marker,
+                aliased_null = Marker,
+                nums = [1, undefined, nil]
+            },
+            RecEncoded = encode(both_missing_rec, Rec, Options),
+            ?assertEqual(ExpectedRec, RecEncoded),
+            ?assertMatch({ok, _}, jesse_validate(RecSchema, RecEncoded)),
+            MapEncoded = encode(
+                both_missing_map, #{exact_num => Marker, opt_num => Marker}, Options
+            ),
+            ?assertEqual(ExpectedMap, MapEncoded),
+            ?assertMatch({ok, _}, jesse_validate(MapSchema, MapEncoded)),
+            TypedEncoded = encode(both_missing_typed_map, #{<<"k">> => Marker}, Options),
+            ?assertEqual(ExpectedTypedMap, TypedEncoded),
+            ?assertMatch({ok, _}, jesse_validate(TypedMapSchema, TypedEncoded)),
+            ?assertMatch(
+                {ok, _}, jesse_validate(schema(missing_only), encode(missing_only, Marker))
+            )
+        end,
+        [undefined, nil]
+    ).
+
+both_missing_parameters_and_headers() ->
+    Parameters = [
+        #{name => <<"num">>, in => query, schema => {type, maybe_int_both, 0}},
+        #{name => <<"aliased_num">>, in => query, schema => {type, aliased_maybe_int, 0}},
+        #{name => <<"status">>, in => query, schema => {type, maybe_status_both, 0}},
+        #{name => <<"aliased_status">>, in => query, schema => {type, aliased_maybe_status, 0}},
+        #{name => <<"empty">>, in => header, schema => {type, missing_only, 0}},
+        #{name => <<"aliased_empty">>, in => header, schema => {type, aliased_missing_only, 0}}
+    ],
+    Response = spectra_openapi:response_with_header(
+        spectra_openapi:response(204, <<"Ok">>),
+        <<"X-Num">>,
+        ?MODULE,
+        #{schema => {type, maybe_int_both, 0}}
+    ),
+    Endpoint = lists:foldl(
+        fun(Param, Acc) -> spectra_openapi:with_parameter(Acc, ?MODULE, Param) end,
+        spectra_openapi:endpoint(get, <<"/both">>),
+        Parameters
+    ),
+    AliasedNullEndpoint = spectra_openapi:add_response(
+        spectra_openapi:endpoint(get, <<"/aliased-null">>),
+        spectra_openapi:response_with_body(
+            spectra_openapi:response(200, <<"Null">>), ?MODULE, {type, aliased_missing_only, 0}
+        )
+    ),
+    AliasedIntEndpoint = spectra_openapi:add_response(
+        spectra_openapi:endpoint(get, <<"/aliased-int">>),
+        spectra_openapi:response_with_body(
+            spectra_openapi:response(200, <<"Int">>), ?MODULE, {type, aliased_maybe_int, 0}
+        )
+    ),
+    {ok, Spec} = spectra_openapi:endpoints_to_openapi(
+        #{title => <<"BothMissing">>, version => <<"1.0.0">>},
+        [
+            spectra_openapi:add_response(Endpoint, Response),
+            AliasedNullEndpoint,
+            AliasedIntEndpoint
+        ],
+        [pre_encoded]
+    ),
+    #{
+        <<"paths">> := #{
+            <<"/both">> := #{
+                <<"get">> := #{
+                    <<"parameters">> := OutParams,
+                    <<"responses">> := #{<<"204">> := #{<<"headers">> := Headers}}
+                }
+            }
+        },
+        <<"components">> := #{<<"schemas">> := Components}
+    } = Spec,
+    ParamSchemas = #{Name => S || #{<<"name">> := Name, <<"schema">> := S} <- OutParams},
+    ?assertEqual(
+        #{
+            <<"num">> => #{type => <<"integer">>},
+            <<"aliased_num">> => #{type => <<"integer">>},
+            <<"status">> => #{type => <<"string">>, enum => [<<"active">>, <<"inactive">>]},
+            <<"aliased_status">> => #{
+                type => <<"string">>, enum => [<<"active">>, <<"inactive">>]
+            },
+            <<"empty">> => #{type => <<"null">>},
+            <<"aliased_empty">> => #{type => <<"null">>}
+        },
+        ParamSchemas
+    ),
+    ?assertEqual(
+        #{<<"X-Num">> => #{<<"schema">> => #{type => <<"integer">>}}},
+        Headers
+    ),
+    ExpectedAliasedInt =
+        case application:get_env(spectra, nil_fields) of
+            {ok, omit} -> #{type => <<"integer">>};
+            _ -> #{type => [<<"integer">>, <<"null">>]}
+        end,
+    ?assertMatch(
+        #{
+            <<"AliasedMissingOnly0">> := #{type := <<"null">>},
+            <<"AliasedMaybeInt0">> := ExpectedAliasedInt
+        },
+        Components
+    ),
+    validate_openapi(Spec).

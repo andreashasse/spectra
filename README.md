@@ -126,7 +126,7 @@ Where `Format` is `json_schema`. The `Module` and `Type` arguments are the same 
 
 ### Options
 
-All three functions accept an optional `Options` list as the last argument. `encode` also accepts `{nil_fields, null | omit}` (see [Encoding missing values as `null`](#encoding-missing-values-as-null)). Two options skip the outer serialization layer — useful when integrating with a web framework that handles JSON encoding/decoding:
+All three functions accept an optional `Options` list as the last argument. `encode` also accepts `{nil_fields, null | omit}` (see [Encoding missing values as `null`](#encoding-missing-values-as-null)), and `decode` and `schema` accept `{unknown_fields, ignore | reject}` (see [Extra Fields in JSON (Deserialization)](#extra-fields-in-json-deserialization)). Two options skip the outer serialization layer — useful when integrating with a web framework that handles JSON encoding/decoding:
 
 | Option | Function | Effect |
 |--------|----------|--------|
@@ -498,7 +498,7 @@ raises `{invalid_example, ...}` from schema generation.
 
 ## Field Filtering with `only`
 
-The `only` key in the `-spectra()` attribute restricts which fields are included when encoding, decoding, and generating schemas for a map type. It works for plain Erlang maps and Elixir structs alike, similarly to Jason's `only` option.
+The `only` key in the `-spectra()` attribute restricts which fields are included when encoding, decoding, and generating schemas for a map or record type. It works for plain Erlang maps, Elixir structs, and Erlang records (directly on `-record(...)` or via a record type alias), similarly to Jason's `only` option.
 
 ```erlang
 -spectra(#{only => [name, age]}).
@@ -513,7 +513,7 @@ The `only` key in the `-spectra()` attribute restricts which fields are included
 With this definition:
 
 - **Encoding**: only `name` and `age` appear in the JSON output — `email` and `password_hash` are omitted even if present in the input map.
-- **Decoding**: only `name` and `age` are read from the JSON input. For Elixir structs, excluded fields are populated from the struct's default values (via `__struct__/0`). For Erlang records, excluded fields are populated from their declared record default when it is a literal constant (atoms, numbers, binaries, strings, tuples, lists, and maps whose elements are all literals); defaults that involve function calls or other expressions fall back to `undefined`. Fields with no declared default also receive `undefined`. Extra fields in the JSON for excluded fields are silently ignored.
+- **Decoding**: only `name` and `age` are read from the JSON input. For Elixir structs, excluded fields are populated from the struct's default values (via `__struct__/0`). For Erlang records, excluded fields are populated from their declared record default when it is a literal constant (atoms, numbers, binaries, strings, tuples, lists, and maps whose elements are all literals); defaults that involve function calls or other expressions fall back to `undefined`. Fields with no declared default also receive `undefined`. Under the default `unknown_fields` setting (`ignore`), extra fields in the JSON for excluded fields are silently ignored; under `reject`, they fail with `unknown_field`.
 - **Schema**: the generated schema includes only `name` and `age` as properties.
 
 The `only` filter propagates through union types, so `t() | undefined` works as expected — the map member is filtered and the `undefined` literal is left unchanged.
@@ -726,10 +726,11 @@ BadSourceJson = <<"[{\"number\":\"+1-555-123-4567\",\"verified\":{\"source\":\"a
 
 `#sp_error{}` contains:
 
-- `location` — list of field names / list indices tracing the path from the root to the failing value, e.g. `[contacts, 0, verified, source]`
+- `location` — list of field names / list indices / binary keys (for typed maps and `unknown_field` errors) tracing the path from the root to the failing value, e.g. `[contacts, 0, verified, source]`
 - `type` — one of:
   - `type_mismatch` — value did not match the expected type; for a union of only literals (an enum such as `red | green | blue`) `ctx` also has `allowed_values`
   - `missing_data` — a required field was absent
+  - `unknown_field` — an unexpected key was present in a JSON object when `unknown_fields` is `reject`; `location` contains the binary key
   - `not_matched_fields` — an exact typed-map field had no matching keys in the data (for example an empty map for `#{binary() := binary()}`); `ctx` carries a `message` suggesting an optional key (`=>`) instead
   - `no_match` — no branch of a union type matched (sub-errors per branch are in `ctx`, in the order the branches are declared)
 - `ctx` — map with at least `#{type => ExpectedType, value => ActualValue}`; for `no_match` also includes `#{errors => [{BranchType, [#sp_error{}]}]}`
@@ -745,16 +746,28 @@ These errors indicate a problem with your application's configuration or type de
 
 ### Extra Fields in JSON (Deserialization)
 
-When **deserializing JSON into Erlang** (using `spectra:decode/4`), extra fields that are not defined in the type are **silently ignored** for maps, records, and structs. This lenient behavior allows for flexible API evolution and backwards compatibility.
+By default (`unknown_fields` set to `ignore`), when **deserializing JSON into Erlang** (using `spectra:decode/4,5`), extra fields that are not defined in the type are **silently ignored** for maps, records, and structs, and schemas for records, literal-only maps, and structs omit `additionalProperties`. This lenient behavior allows for flexible API evolution and backwards compatibility.
 
 Example:
 ```erlang
 -type user() :: #{name := binary(), age := integer()}.
 
-%% JSON with extra fields is accepted during deserialization
+%% JSON with extra fields is accepted by default
 Json = <<"{\"name\":\"Alice\",\"age\":30,\"extra\":\"ignored\"}">>,
 {ok, #{name := <<"Alice">>, age := 30}} = spectra:decode(json, ?MODULE, user, Json).
 ```
+
+To reject unknown keys on decode and emit `"additionalProperties": false` in schemas, set `{spectra, [{unknown_fields, reject}]}` in the application environment, or pass `{unknown_fields, reject}` per call to `spectra:decode/5` and `spectra:schema/4`:
+
+```erlang
+{error, [#sp_error{type = unknown_field, location = [<<"extra">>]}]} =
+    spectra:decode(json, ?MODULE, user, Json, [{unknown_fields, reject}]),
+
+#{additionalProperties := false} =
+    spectra:schema(json_schema, ?MODULE, user, [pre_encoded, {unknown_fields, reject}]).
+```
+
+Per-call `{unknown_fields, ignore}` overrides the `reject` application setting. OpenAPI generation follows the application setting. Maps with typed fields keep their value-schema `additionalProperties`. Under `reject`, decoding also rejects any key that matches no literal or typed field (including, for `#{atom() => T}`, keys that are not existing atoms, which JSON Schema cannot express). Unknown keys stay as binaries in `#sp_error.location` (no atoms are created).
 
 **Note:** The `not_matched_fields` error is still raised during **serialization** (Erlang → JSON) when encoding data with exact typed map fields that don't match the provided data structure.
 
@@ -908,6 +921,14 @@ Example configuration in `sys.config`:
     {module_types_cache, local}
 ]}.
 ```
+
+#### `unknown_fields`
+- **Type**: `ignore | reject`
+- **Default**: `ignore`
+- **Description**: Controls how extra JSON object keys are handled when decoding JSON objects and generating JSON Schemas / OpenAPI schemas.
+  - `ignore` — extra keys are silently ignored on decode, and records, literal-only maps, and structs omit `additionalProperties` in their schemas.
+  - `reject` — extra keys fail decoding with `#sp_error{type = unknown_field}` (keeping the unknown key as a binary in `location`), and records, literal-only maps, and structs emit `"additionalProperties": false` in their schemas.
+- Can be overridden per call with `{unknown_fields, ignore | reject}` on `spectra:decode/5` and `spectra:schema/4`. OpenAPI generation follows this application setting.
 
 ## Related Projects
 

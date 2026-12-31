@@ -94,8 +94,7 @@ map_to_json_schema_test() ->
                     <<"errors">> => #{
                         type => <<"array">>, items => #{type => <<"string">>}
                     }
-                },
-            additionalProperties => false
+                }
         },
         Schema
     ),
