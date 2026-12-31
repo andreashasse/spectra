@@ -400,6 +400,7 @@ The `-spectra()` attribute annotates types, records, and function specs with met
 | `field_aliases` | `#{atom() \| integer() => binary()}` | Map Erlang field names to different JSON key names (see [Field Aliases with `field_aliases`](#field-aliases-with-field_aliases)) |
 | `only` | `[atom()]` | Restrict encoding, decoding, and schema to the listed field names (see [Field Filtering with `only`](#field-filtering-with-only)) |
 | `discriminator` | `#{property := binary(), source := field \| record_name \| struct_name \| #{binary() => Target}}` | Emit OpenAPI 3.1 `oneOf` + `discriminator` and dispatch JSON encode/decode directly on the tag (see [Discriminated Unions with `discriminator`](#discriminated-unions-with-discriminator)) |
+| `component_name` | `binary()` | Name of the type in OpenAPI `components/schemas` and JSON Schema `$defs` (see [Component Names](#component-names)) |
 
 **Before a `-spec` declaration:**
 
@@ -573,7 +574,7 @@ Annotate a non-parameterized union type with `discriminator => #{property => Pro
 - **OpenAPI 3.1**: emits `oneOf` with `$ref`s to the member component schemas plus `discriminator: {"propertyName": ..., "mapping": ...}`. Every non-missing member must be an unparameterized named type or record reference without alias-site `only` or `field_aliases` transforms (and not handled by a custom codec). For `record_name`, `struct_name`, and router maps, tagged member components are always separate (e.g. `Geom0Rect`) so standalone `Rect` stays untagged; members with the same name also get the tag as a suffix (e.g. `Item0CircleV1Circle`). Component name collisions and invalid definitions raise `badarg` from `spectra_openapi`.
 - **Parameters, headers, and standalone JSON Schema 2020-12**: `spectra:schema(json_schema, ...)` and OpenAPI parameters/response headers inline `oneOf` with no `discriminator`, and with a `$ref` only for recursive types (injecting `Prop` for `record_name`, `struct_name`, and router maps).
 - **JSON encode/decode**: `spectra:decode/4` and `spectra:encode/4` dispatch directly on the tag. Injected modes (`record_name`, `struct_name`, router map) strip `Prop` before decoding the record/struct (so `unknown_fields = reject` only rejects truly unknown keys) and inject `Prop => Tag` when encoding. `pre_decoded` JSON inputs must use binary string tag values. A wrong field value reports only the selected member's error (instead of `no_match` across all branches); an unknown or non-matching tag reports `type_mismatch` with `allowed_values` at the tag field location; a missing tag reports `missing_data`.
-- **Alias transforms & codecs**: in `field` mode, applying `only` or `field_aliases` on an alias of a discriminated union crashes at runtime with `{invalid_discriminator, ...}` if the tag field is dropped or renamed. In injected modes, `field_aliases` on an alias works unless it renames a field to `Prop` (`property_collision`). Codec-backed members are rejected; a codec module without `schema/5` is treated as active and rejected, and a codec module implementing `schema/5` (including a local codec sharing a module with a discriminated union) must return `continue` for non-codec types because `schema/5` is called during discriminator resolution (including during `encode`/`decode`).
+- **Alias transforms & codecs**: in `field` mode, applying `only` or `field_aliases` on an alias of a discriminated union raises `badarg` at runtime if the tag field is dropped or renamed. In injected modes, `field_aliases` on an alias works unless it renames a field to `Prop` (`property_collision`). Codec-backed members are rejected; a codec module without `schema/5` is treated as active and rejected, and a codec module implementing `schema/5` (including a local codec sharing a module with a discriminated union) must return `continue` for non-codec types because `schema/5` is called during discriminator resolution (including during `encode`/`decode`).
 - **Caching**: resolved discriminator metadata is cached for the duration of each top-level call in `local` mode, and persistently in `persistent_term` in `persistent` mode (invalidated by `spectra_module_types:clear/1` for the union's module, any transitive remote dependency, or any checked codec module).
 - **Nullable unions**: unions including `undefined` or `nil` (such as `circle() | square() | undefined`) decode `null` to the missing atom, encode it as `null`, and emit nullable schemas respecting `nil_fields` and `spectra_openapi:with_nil_fields/2` (`Nullable` component splitting).
 
@@ -688,6 +689,17 @@ For both `with_request_body` and `with_parameter`, `description` and `deprecated
 -type create_user_request() :: #create_user_request{}.
 ```
 
+### Component Names
+
+A type in a request or response body gets a name in `components/schemas` from its type name and arity (`user/0` becomes `User0`). A `t/0` type, as is common in Elixir, gets the last part of its module name, so `MyApp.A.User.t()` and `MyApp.B.User.t()` both become `User`. Two different schemas with the same name raise `badarg`. Set `component_name` to choose the name:
+
+```erlang
+-spectra(#{component_name => <<"AdminUser">>}).
+-type user() :: #{admin := boolean()}.
+```
+
+The name can have the characters `A-Z a-z 0-9 . _ -`; other values raise `{invalid_spectra_field, component_name, Value}`. It also replaces the default name in names built from it, such as `AdminUserNullable` and the tagged members of a discriminated union.
+
 ### Webhooks
 
 > **Note:** The author of this library has not reviewed the webhook support. Treat it as experimental.
@@ -778,6 +790,7 @@ Configuration and structural errors raise exceptions. These occur when:
 - Module not found, not loaded, or not compiled with `debug_info`
 - Type or record not found in module (e.g., `{type_or_record_not_found, TypeName}`)
 - Unsupported type used (e.g., `pid()`, `port()`, `tuple()`)
+- Invalid discriminated union (`badarg`, with the cause in the formatted message)
 
 These errors indicate a problem with your application's configuration or type definitions, not with the data being processed.
 
@@ -925,7 +938,7 @@ The option applies to the whole value, nested records, maps and lists included. 
 
 ### `term()` | `any()`
 
-When using types with `term`, `spectra_json` will not reject any data, which means it can return data that `json.erl` cannot convert to JSON.
+When using types with `term`, `spectra_json` will not reject any data, which means it can return data that `json.erl` cannot convert to JSON. The atom `nil` inside a `term()` value, or inside the output of a codec, is written as JSON `null`.
 
 
 ### Char
@@ -939,6 +952,7 @@ Each format supports a subset of Erlang types. For JSON serialization and schema
 - `pid()`, `port()`, `reference()` - Cannot be serialized to JSON
 - `tuple()`, `bitstring()`, `nonempty_bitstring()` - Not JSON-compatible
 - Function types - Cannot be serialized
+- Maps with a required `'__struct__'` key that is not one struct name, such as Elixir's `struct()` - Decoding never takes a struct name from the JSON, so it cannot give a value of the type. An optional `'__struct__'` key is left out of the JSON and the schema
 
 It would be interesting to add support for key value lists, but as it isn't a native type in erlang, I haven't gotten around to it yet.
 

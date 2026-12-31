@@ -17,6 +17,10 @@ decode(TypeName, Json) ->
     Type = spectra_type_info:get_type(TypeInfo, TypeName, 0),
     spectra:decode(json, TypeInfo, Type, Json).
 
+schema(TypeName) ->
+    TypeInfo = spectra_abstract_code:types_in_module(reserved_struct_key_types),
+    spectra:schema(json_schema, TypeInfo, TypeName, [pre_encoded]).
+
 struct_key_rejected_with_atom_to_term_test() ->
     ?assertMatch(
         {error, [_]},
@@ -50,31 +54,34 @@ meta_key_rejected_test() ->
 other_atom_keys_still_decode_test() ->
     ?assertEqual({ok, #{a => 1}}, decode(atom_to_term, <<"{\"a\":1}">>)).
 
-generic_struct_decode_rejects_struct_key_test() ->
-    ?assertMatch(
-        {error, [
-            #sp_error{
-                location = ['__struct__'],
-                type = type_mismatch,
-                ctx = #{message := <<"reserved key">>}
-            }
-        ]},
-        decode(generic_struct, <<"{\"__struct__\":\"erlang\",\"name\":\"x\"}">>)
-    ).
+required_struct_key_is_not_supported_test_() ->
+    Data = #{'__struct__' => mod_a, name => <<"x">>},
+    [
+        {atom_to_list(TypeName), fun() ->
+            ?assertError({type_not_supported, _}, encode(TypeName, Data)),
+            ?assertError({type_not_supported, _}, schema(TypeName)),
+            ?assertError({type_not_supported, _}, decode(TypeName, <<"{\"name\":\"x\"}">>)),
+            ?assertError({type_not_supported, _}, decode(TypeName, <<"{\"name\":1}">>)),
+            ?assertMatch({error, [#sp_error{type = type_mismatch}]}, decode(TypeName, <<"1">>))
+        end}
+     || TypeName <- [
+            generic_struct,
+            aliased_atom_struct,
+            allowed_struct_union,
+            aliased_struct_union,
+            undefined_struct_key
+        ]
+    ].
 
-aliased_atom_struct_decode_rejects_struct_key_test() ->
-    ?assertMatch(
-        {error, [
-            #sp_error{
-                location = ['__struct__'],
-                type = type_mismatch,
-                ctx = #{message := <<"reserved key">>}
-            }
-        ]},
-        decode(aliased_atom_struct, <<"{\"__struct__\":\"erlang\",\"name\":\"x\"}">>)
-    ).
+optional_struct_key_is_left_out_test() ->
+    Json = <<"{\"name\":\"x\"}">>,
+    {ok, Encoded} = encode(optional_atom_struct, #{'__struct__' => mod_a, name => <<"x">>}),
+    ?assertEqual(Json, iolist_to_binary(json:encode(Encoded))),
+    ?assertEqual({ok, #{name => <<"x">>}}, decode(optional_atom_struct, Json)),
+    #{properties := Properties, required := Required} = schema(optional_atom_struct),
+    ?assertEqual({[<<"name">>], [<<"name">>]}, {maps:keys(Properties), Required}).
 
-optional_atom_struct_decode_test() ->
+optional_struct_key_is_rejected_on_decode_test() ->
     ?assertMatch(
         {error, [
             #sp_error{
@@ -84,51 +91,6 @@ optional_atom_struct_decode_test() ->
             }
         ]},
         decode(optional_atom_struct, <<"{\"__struct__\":\"erlang\",\"name\":\"x\"}">>)
-    ),
-    ?assertEqual({ok, #{name => <<"x">>}}, decode(optional_atom_struct, <<"{\"name\":\"x\"}">>)).
-
-literal_union_struct_decode_rejects_struct_key_test() ->
-    ?assertMatch(
-        {error, [
-            #sp_error{
-                location = ['__struct__'],
-                type = type_mismatch,
-                ctx = #{message := <<"reserved key">>}
-            }
-        ]},
-        decode(allowed_struct_union, <<"{\"__struct__\":\"mod_a\",\"name\":\"x\"}">>)
-    ),
-    ?assertMatch(
-        {error, [
-            #sp_error{
-                location = ['__struct__'],
-                type = type_mismatch,
-                ctx = #{message := <<"reserved key">>}
-            }
-        ]},
-        decode(aliased_struct_union, <<"{\"__struct__\":\"mod_a\",\"name\":\"x\"}">>)
-    ).
-
-undefined_struct_key_decode_never_sets_struct_key_test() ->
-    ?assertMatch(
-        {error, [
-            #sp_error{
-                location = ['__struct__'],
-                type = type_mismatch,
-                ctx = #{message := <<"reserved key">>}
-            }
-        ]},
-        decode(undefined_struct_key, <<"{\"__struct__\":null,\"name\":\"x\"}">>)
-    ),
-    ?assertMatch(
-        {error, [#sp_error{location = ['__struct__'], type = missing_data}]},
-        decode(undefined_struct_key, <<"{\"name\":\"x\"}">>)
-    ).
-
-generic_struct_encode_keeps_struct_key_test() ->
-    ?assertEqual(
-        {ok, #{<<"__struct__">> => 'Elixir.Foo', name => <<"x">>}},
-        encode(generic_struct, #{'__struct__' => 'Elixir.Foo', name => <<"x">>})
     ).
 
 generic_map_encode_strips_struct_key_test() ->

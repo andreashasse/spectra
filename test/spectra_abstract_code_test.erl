@@ -117,61 +117,6 @@ extract_struct_name_non_literal_test() ->
         spectra_type_info:get_type(TypeInfo, literal_struct, 0)
     ).
 
-union_struct_encode_decode_schema_test() ->
-    Data = #{'__struct__' => mod_a, name => <<"alice">>},
-    Json = #{<<"__struct__">> => <<"mod_a">>, <<"name">> => <<"alice">>},
-    ?assertEqual(
-        {ok, Json},
-        spectra:encode(json, ?MODULE, {type, union_struct, 0}, Data, [pre_encoded])
-    ),
-    ?assertMatch(
-        {error, [
-            #sp_error{
-                location = ['__struct__'],
-                type = type_mismatch,
-                ctx = #{message := <<"reserved key">>}
-            }
-        ]},
-        spectra:decode(json, ?MODULE, {type, union_struct, 0}, Json, [pre_decoded])
-    ),
-    ?assertMatch(
-        {error, [_]},
-        spectra:encode(
-            json,
-            ?MODULE,
-            {type, union_struct, 0},
-            #{'__struct__' => mod_c, name => <<"alice">>},
-            [pre_encoded]
-        )
-    ),
-    ?assertMatch(
-        {error, [
-            #sp_error{
-                location = ['__struct__'],
-                type = type_mismatch,
-                ctx = #{message := <<"reserved key">>}
-            }
-        ]},
-        spectra:decode(
-            json,
-            ?MODULE,
-            {type, union_struct, 0},
-            #{<<"__struct__">> => <<"mod_c">>, <<"name">> => <<"alice">>},
-            [pre_decoded]
-        )
-    ),
-    Schema = spectra:schema(json_schema, ?MODULE, {type, union_struct, 0}, [pre_encoded]),
-    ?assertMatch(
-        #{
-            type := <<"object">>,
-            properties := #{
-                <<"__struct__">> := #{enum := [<<"mod_a">>, <<"mod_b">>]},
-                <<"name">> := #{type := <<"string">>}
-            }
-        },
-        Schema
-    ).
-
 american_behavior_attribute_test() ->
     TypeInfo = spectra_abstract_code:types_in_module(codec_american_behavior_module),
     ?assertEqual(

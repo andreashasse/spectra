@@ -9,9 +9,16 @@
     apply_only/2,
     apply_field_aliases/2,
     apply_ref_meta/2,
+    attach_type_doc/2,
     validate_discriminator_config/1
 ]).
--ignore_xref([types_in_module_path/1, apply_only/2, apply_field_aliases/2, apply_ref_meta/2]).
+-ignore_xref([
+    types_in_module_path/1,
+    apply_only/2,
+    apply_field_aliases/2,
+    apply_ref_meta/2,
+    attach_type_doc/2
+]).
 
 -define(TYPE_INFO_FUNCTION, '__spectra_type_info__').
 
@@ -136,6 +143,15 @@ attach_doc({{function, _Name, _Arity} = Key, FuncSpecs}, DocMap) ->
     ],
     {Key, Tagged}.
 
+-doc """
+Applies a `-spectra()` annotation map to a type or record.
+
+Handles every key that is valid before a type or record: `only`, `field_aliases`,
+`discriminator`, `component_name`, `type_parameters` and the doc fields. Raises
+`{invalid_spectra_field, Key, Value}` for an unknown key or an invalid value.
+Libraries that collect annotations themselves, such as Spectral, call this so that
+they support the same keys as `-spectra()`.
+""".
 -spec attach_type_doc(spectra:sp_type(), map()) -> spectra:sp_type().
 attach_type_doc(Type, DocMap) ->
     Aliases = maps:get(field_aliases, DocMap, #{}),
@@ -146,8 +162,21 @@ attach_type_doc(Type, DocMap) ->
         end,
     FinalType = apply_field_aliases(OnlyFiltered, validate_field_aliases(Aliases)),
     WithDisc = apply_discriminator(FinalType, DocMap),
-    CleanDocMap = maps:without([field_aliases, only, type_parameters, discriminator], DocMap),
-    apply_type_parameters(spectra_type:add_doc_to_type(WithDisc, CleanDocMap), DocMap).
+    WithName = apply_component_name(WithDisc, DocMap),
+    CleanDocMap = maps:without(
+        [field_aliases, only, type_parameters, discriminator, component_name], DocMap
+    ),
+    apply_type_parameters(spectra_type:add_doc_to_type(WithName, CleanDocMap), DocMap).
+
+-spec apply_component_name(spectra:sp_type(), map()) -> spectra:sp_type().
+apply_component_name(Type, #{component_name := Name}) ->
+    %% The characters OpenAPI allows in the keys of components/schemas
+    case is_binary(Name) andalso re:run(Name, <<"\\A[A-Za-z0-9._-]+\\z">>, [{capture, none}]) of
+        match -> spectra_type:update_meta(Type, #{component_name => Name});
+        _ -> erlang:error({invalid_spectra_field, component_name, Name})
+    end;
+apply_component_name(Type, #{}) ->
+    Type.
 
 -spec apply_discriminator(spectra:sp_type(), map()) -> spectra:sp_type().
 apply_discriminator(Type, #{discriminator := Disc}) ->

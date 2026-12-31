@@ -9,6 +9,7 @@
     normalize_type_ref/2,
     type_replace_vars/3,
     record_replace_vars/2,
+    drop_struct_field/1,
     validate_string_params/2
 ]).
 
@@ -304,6 +305,27 @@ type_replace_vars(_TypeInfo, #sp_literal{} = Type, _NamedTypes) ->
     Type;
 type_replace_vars(_TypeInfo, #sp_range{} = Type, _NamedTypes) ->
     Type.
+
+-doc """
+Returns the fields of a map type without `__struct__`, which is never part of the JSON.
+
+Raises `type_not_supported` when a field other than a concrete Elixir struct name
+is required for `__struct__`, as in Elixir's `struct()`: decoding must not take a
+struct name from the JSON, so it can never give a value of that type.
+""".
+-spec drop_struct_field(#sp_map{}) -> [spectra:map_field()].
+drop_struct_field(#sp_map{fields = Fields} = Map) ->
+    lists:filter(
+        fun
+            (#literal_map_field{name = '__struct__', kind = exact}) ->
+                erlang:error({type_not_supported, Map});
+            (#literal_map_field{name = '__struct__', kind = assoc}) ->
+                false;
+            (_Field) ->
+                true
+        end,
+        Fields
+    ).
 
 -spec merge_meta(spectra:sp_type(), spectra:sp_type_meta()) -> spectra:sp_type().
 merge_meta(Type, ExtraMeta) when map_size(ExtraMeta) =:= 0 ->

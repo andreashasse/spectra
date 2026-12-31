@@ -257,28 +257,14 @@ list_to_json(TypeInfo, #sp_list{type = Type} = ListType, Data, Config) when is_l
     Config :: spectra:sp_config()
 ) ->
     {ok, json:encode_value()} | {error, [spectra:error()]}.
-map_to_json(TypeInfo, #sp_map{fields = Fields}, Data, Config) ->
-    DataForFields =
-        case has_struct_literal_field(Fields) of
-            true -> Data;
-            false -> maps:remove('__struct__', Data)
-        end,
-    case map_fields_to_json(TypeInfo, Fields, DataForFields, Config) of
+map_to_json(TypeInfo, Map, Data, Config) ->
+    Fields = spectra_util:drop_struct_field(Map),
+    case map_fields_to_json(TypeInfo, Fields, maps:remove('__struct__', Data), Config) of
         {ok, MapFields} ->
             {ok, maps:from_list(MapFields)};
         {error, Errors} ->
             {error, Errors}
     end.
-
--spec has_struct_literal_field([spectra:map_field()]) -> boolean().
-has_struct_literal_field(Fields) ->
-    lists:any(
-        fun
-            (#literal_map_field{name = '__struct__'}) -> true;
-            (_) -> false
-        end,
-        Fields
-    ).
 
 -spec map_fields_to_json(
     TypeInfo :: spectra:type_info(),
@@ -900,6 +886,9 @@ check_type_to_json(nonempty_string, Json) when is_list(Json), Json =/= [] ->
     do_string_to_json(Json);
 check_type_to_json(string, Json) when is_list(Json) ->
     do_string_to_json(Json);
+%% The schema of atom() allows only strings, and a bare nil is written as null.
+check_type_to_json(atom, nil) ->
+    {true, <<"nil">>};
 check_type_to_json(Type, Json) ->
     check_type(Type, Json).
 
@@ -1056,10 +1045,8 @@ encode_with_injected_tag(TypeInfo, Member, Data, PropName, TagBin, Config) ->
                         )
                     ]}
             end;
-        {ok, Other} ->
-            erlang:error(
-                {invalid_discriminator, {member_encoded_to_non_object, PropName, Member, Other}}
-            );
+        {ok, _Other} ->
+            erlang:error({invalid_discriminator, {member_encoded_to_non_object, PropName, Member}});
         {error, _} = Err ->
             Err
     end.
@@ -1338,6 +1325,9 @@ map_from_json(
 ) when
     is_map(Json)
 ->
+    %% Raises for a required `__struct__`. An optional one stays, so that it is
+    %% rejected below when it is in the JSON.
+    _ = spectra_util:drop_struct_field(MapType),
     Defaults =
         case StructName of
             undefined -> undefined;
@@ -1412,11 +1402,11 @@ map_from_json(_TypeInfo, MapType, Json, _Config) ->
 map_literal_field_from_json(
     {_TypeInfo, Json, _Defaults, _Config},
     #literal_map_field{
-        kind = Kind,
+        kind = assoc,
         name = '__struct__',
         binary_name = BinaryName,
         val_type = FieldType
-    } = Type,
+    },
     {FieldsAcc, ConsumedKeys}
 ) ->
     case Json of
@@ -1429,11 +1419,8 @@ map_literal_field_from_json(
                     '__struct__'
                 )
             ]};
-        #{} when Kind =:= assoc ->
-            {ok, {FieldsAcc, ConsumedKeys}};
         #{} ->
-            Remainder = maps:without(ConsumedKeys, Json),
-            {error, [sp_error:missing_data(Type, Remainder, ['__struct__'])]}
+            {ok, {FieldsAcc, ConsumedKeys}}
     end;
 map_literal_field_from_json(
     {TypeInfo, Json, Defaults, Config},
