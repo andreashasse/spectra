@@ -21,6 +21,23 @@
 %% Type that reproduces property test failure
 -type binary_key_with_atom_literal() :: #{binary() := integer(), atom2 := #{}}.
 
+-type bool_key_union() :: true | false.
+-type bool_literal_key_map() :: #{true | false => binary()}.
+-type aliased_bool_literal_key_map() :: #{bool_key_union() => binary()}.
+-type int_literal_union_key_map() :: #{1 | 2 => binary()}.
+-type nil_or_atom_key_map() :: #{nil | atom() => binary()}.
+-type nil_or_active_key_map() :: #{nil | active => binary()}.
+-type undefined_or_active_key_map() :: #{undefined | active => binary()}.
+-type missing_key() :: nil | undefined.
+-type aliased_missing_key_map() :: #{missing_key() => binary()}.
+-type remote_missing_key_map() :: #{?MODULE:missing_key() => binary()}.
+-type exact_nil_key_map() :: #{(nil | active) := binary()}.
+-export_type([missing_key/0]).
+-type name() :: binary().
+-spectra(#{type_parameters => #{min_length => 3}}).
+-type long_name() :: name().
+-type constrained_alias_key_map() :: #{long_name() => binary()}.
+
 %%====================================================================
 %% decode Tests - JSON binary to Erlang term
 %%====================================================================
@@ -162,3 +179,90 @@ roundtrip_binary_key_with_atom_literal_test() ->
     JsonBinary = iolist_to_binary(Json),
     {ok, Decoded} = spectra:decode(json, ?MODULE, binary_key_with_atom_literal, JsonBinary),
     ?assertEqual(Data, Decoded).
+
+decode_bool_literal_key_map_test() ->
+    ?assertEqual(
+        {ok, #{true => <<"x">>}},
+        spectra:decode(json, ?MODULE, bool_literal_key_map, <<"{\"true\":\"x\"}">>)
+    ).
+
+roundtrip_bool_literal_key_map_test() ->
+    Data = #{true => <<"x">>, false => <<"y">>},
+    {ok, Json} = spectra:encode(json, ?MODULE, bool_literal_key_map, Data),
+    {ok, Decoded} = spectra:decode(json, ?MODULE, bool_literal_key_map, iolist_to_binary(Json)),
+    ?assertEqual(Data, Decoded).
+
+roundtrip_aliased_bool_literal_key_map_test() ->
+    Data = #{true => <<"x">>},
+    {ok, Json} = spectra:encode(json, ?MODULE, aliased_bool_literal_key_map, Data),
+    {ok, Decoded} = spectra:decode(
+        json, ?MODULE, aliased_bool_literal_key_map, iolist_to_binary(Json)
+    ),
+    ?assertEqual(Data, Decoded).
+
+decode_int_literal_union_key_map_test() ->
+    ?assertEqual(
+        {ok, #{1 => <<"x">>}},
+        spectra:decode(json, ?MODULE, int_literal_union_key_map, <<"{\"1\":\"x\"}">>)
+    ).
+
+roundtrip_int_literal_union_key_map_test() ->
+    Data = #{1 => <<"x">>, 2 => <<"y">>},
+    {ok, Json} = spectra:encode(json, ?MODULE, int_literal_union_key_map, Data),
+    {ok, Decoded} = spectra:decode(
+        json, ?MODULE, int_literal_union_key_map, iolist_to_binary(Json)
+    ),
+    ?assertEqual(Data, Decoded).
+
+decode_nil_or_atom_key_map_test() ->
+    ?assertEqual(
+        {ok, #{nil => <<"x">>, foo => <<"y">>}},
+        spectra:decode(json, ?MODULE, nil_or_atom_key_map, <<"{\"nil\":\"x\",\"foo\":\"y\"}">>)
+    ).
+
+decode_constrained_alias_key_map_test() ->
+    ?assertEqual(
+        {ok, #{<<"abc">> => <<"x">>}},
+        spectra:decode(
+            json, ?MODULE, constrained_alias_key_map, <<"{\"abc\":\"x\",\"a\":\"y\"}">>
+        )
+    ).
+
+roundtrip_missing_literal_key_map_test() ->
+    lists:foreach(
+        fun({Type, Data, ExpectedJson}) ->
+            {ok, Json} = spectra:encode(json, ?MODULE, Type, Data),
+            JsonBinary = iolist_to_binary(Json),
+            ?assertEqual(ExpectedJson, json:decode(JsonBinary)),
+            ?assertEqual({ok, Data}, spectra:decode(json, ?MODULE, Type, JsonBinary))
+        end,
+        [
+            {nil_or_active_key_map, #{nil => <<"x">>, active => <<"y">>}, #{
+                <<"nil">> => <<"x">>, <<"active">> => <<"y">>
+            }},
+            {undefined_or_active_key_map, #{undefined => <<"x">>}, #{<<"undefined">> => <<"x">>}},
+            {aliased_missing_key_map, #{nil => <<"x">>, undefined => <<"y">>}, #{
+                <<"nil">> => <<"x">>, <<"undefined">> => <<"y">>
+            }},
+            {remote_missing_key_map, #{nil => <<"x">>}, #{<<"nil">> => <<"x">>}},
+            {exact_nil_key_map, #{nil => <<"x">>}, #{<<"nil">> => <<"x">>}},
+            {nil_or_atom_key_map, #{nil => <<"x">>, foo => <<"y">>}, #{
+                <<"nil">> => <<"x">>, <<"foo">> => <<"y">>
+            }}
+        ]
+    ).
+
+encode_atom_literal_keys_pre_encoded_test() ->
+    ?assertEqual(
+        {{ok, #{<<"nil">> => <<"x">>}}, {ok, #{<<"true">> => <<"x">>}}},
+        {
+            spectra:encode(json, ?MODULE, nil_or_active_key_map, #{nil => <<"x">>}, [pre_encoded]),
+            spectra:encode(json, ?MODULE, bool_literal_key_map, #{true => <<"x">>}, [pre_encoded])
+        }
+    ).
+
+encode_missing_literal_key_not_in_type_test() ->
+    ?assertMatch(
+        {error, [#sp_error{type = not_matched_fields}]},
+        spectra:encode(json, ?MODULE, exact_nil_key_map, #{undefined => <<"x">>})
+    ).

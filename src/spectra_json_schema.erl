@@ -1010,14 +1010,14 @@ do_to_schema(_TypeInfo, #sp_literal{value = Value}, _Config, State) when
     Value =:= undefined orelse Value =:= nil
 ->
     {#{type => <<"null">>}, State};
+do_to_schema(_TypeInfo, #sp_literal{value = Value}, _Config, State) when
+    is_boolean(Value) orelse is_integer(Value)
+->
+    {#{enum => [Value]}, State};
 do_to_schema(_TypeInfo, #sp_literal{value = Value, binary_value = BinaryValue}, _Config, State) when
     is_atom(Value)
 ->
     {#{enum => [BinaryValue]}, State};
-do_to_schema(_TypeInfo, #sp_literal{value = Value}, _Config, State) when
-    is_integer(Value)
-->
-    {#{enum => [Value]}, State};
 do_to_schema(_TypeInfo, #sp_literal{value = []}, _Config, State) ->
     {#{enum => [[]]}, State};
 do_to_schema(_TypeInfo, #sp_literal{} = Type, _Config, _State) ->
@@ -1494,7 +1494,9 @@ process_map_fields(
             erlang:error({type_not_supported, Field});
         true ->
             {RawKeySchema, State1} = do_to_schema(TypeInfo, KeyType, Config, State),
-            KeySchema = unwrap_schema(RawKeySchema, KeyType),
+            KeySchema = literal_key_schema(
+                TypeInfo, KeyType, unwrap_schema(RawKeySchema, KeyType), Config
+            ),
             Missing = spectra_type:can_be_missing(TypeInfo, ValType, Config),
             {ValueSchema, State2} = field_schema(TypeInfo, ValType, Missing, Config, State1),
             process_map_fields(
@@ -1507,6 +1509,20 @@ process_map_fields(
                 Config,
                 State2
             )
+    end.
+
+%% JSON object keys are always strings, so literal keys are listed by their
+%% string form (`"true"`), not by their JSON value (`true`).
+-spec literal_key_schema(
+    spectra:type_info(), spectra:sp_type(), json_schema_object(), spectra:sp_config()
+) -> json_schema_object().
+literal_key_schema(TypeInfo, KeyType, KeySchema, Config) ->
+    case expand_to_literals(KeyType, TypeInfo, Config) of
+        {ok, Literals} ->
+            Names = lists:uniq([Name || #sp_literal{binary_value = Name} <- Literals]),
+            (maps:remove(anyOf, KeySchema))#{type => <<"string">>, enum => Names};
+        {error, not_all_literals} ->
+            KeySchema
     end.
 
 -spec record_to_schema_internal(
