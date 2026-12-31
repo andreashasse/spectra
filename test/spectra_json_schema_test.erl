@@ -26,6 +26,8 @@ validate_with_python(Schema) ->
 %% Literal types
 -type my_literal_atom() :: hello.
 -type my_literal_integer() :: 42.
+-type my_literal_true() :: true.
+-type my_literal_false() :: false.
 %% List types
 -type my_list() :: [integer()].
 -type my_nonempty_list() :: [string(), ...].
@@ -257,7 +259,26 @@ literal_types_test() ->
         #{'$schema' => <<"https://json-schema.org/draft/2020-12/schema">>, enum => [42]},
         LiteralIntSchema
     ),
-    validate_with_python(LiteralIntSchema).
+    validate_with_python(LiteralIntSchema),
+
+    %% Literal booleans
+    LiteralTrueSchema = spectra:schema(json_schema, ?MODULE, {type, my_literal_true, 0}, [
+        pre_encoded
+    ]),
+    ?assertEqual(
+        #{'$schema' => <<"https://json-schema.org/draft/2020-12/schema">>, enum => [true]},
+        LiteralTrueSchema
+    ),
+    validate_with_python(LiteralTrueSchema),
+
+    LiteralFalseSchema = spectra:schema(json_schema, ?MODULE, {type, my_literal_false, 0}, [
+        pre_encoded
+    ]),
+    ?assertEqual(
+        #{'$schema' => <<"https://json-schema.org/draft/2020-12/schema">>, enum => [false]},
+        LiteralFalseSchema
+    ),
+    validate_with_python(LiteralFalseSchema).
 
 unsupported_literal_test() ->
     FloatLiteral = #sp_literal{value = 3.14},

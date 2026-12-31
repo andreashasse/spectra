@@ -263,6 +263,23 @@ validate_integer_literal_test() ->
         GameFromErrors
     ).
 
+decode_integer_literal_rejects_json_string_test() ->
+    ?assertMatch(
+        {
+            {ok, 1},
+            {error, [
+                #sp_error{
+                    type = type_mismatch,
+                    ctx = #{type := #sp_literal{value = 1}, value := <<"1">>}
+                }
+            ]}
+        },
+        {
+            spectra:decode(json, ?MODULE, one, <<"1">>),
+            spectra:decode(json, ?MODULE, one, <<"\"1\"">>)
+        }
+    ).
+
 -spec to_json_one(one()) -> {ok, json:encode_value()} | {error, [spectra:error()]}.
 to_json_one(Data) ->
     spectra:encode(json, ?MODULE, {type, one, 0}, Data, [pre_encoded]).

@@ -293,6 +293,7 @@ sp_literal(_Size) ->
         Value,
         oneof([
             integer(),
+            boolean(),
             my_atom(),
             []
         ]),
