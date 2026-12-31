@@ -70,6 +70,8 @@
 
 -type named_ref() :: undefined | {module(), spectra:sp_type_reference()}.
 -type deps() :: #{module() => true}.
+-type visited_key() :: {module(), {type, atom(), arity()}, [spectra:sp_type()]}.
+-type visited() :: #{visited_key() => true}.
 -type runtime_obj_key() :: {record, {atom(), pos_integer()}} | {struct, atom()}.
 
 -type extracted_field_member() ::
@@ -763,79 +765,19 @@ has_ref_transforms(Meta) ->
     spectra:sp_type(),
     binary(),
     spectra:sp_config(),
-    map(),
+    visited(),
     deps()
 ) -> {ok, spectra:type_info(), #sp_map{} | #sp_rec{}, deps()} | {error, error_reason()}.
-resolve_to_object(
-    CurrTI,
-    #sp_user_type_ref{type_name = Name, variables = Args, arity = Arity, meta = RefMeta} = Ref,
-    OrigMember,
-    Property,
-    Config,
-    Visited,
-    Deps0
-) ->
-    Mod = spectra_type_info:get_module(CurrTI),
-    TypeRef = {type, Name, Arity},
-    case has_active_codec(CurrTI, Mod, TypeRef, Ref, Config, Deps0) of
-        {true, _Deps1} ->
+resolve_to_object(CurrTI, Ref, OrigMember, Property, Config, Visited, Deps0) when
+    is_record(Ref, sp_user_type_ref); is_record(Ref, sp_remote_type)
+->
+    case expand_type_ref(CurrTI, Ref, Config, Visited, Deps0) of
+        {ok, TargetTI, Resolved, Visited1, Deps1} ->
+            resolve_to_object(TargetTI, Resolved, OrigMember, Property, Config, Visited1, Deps1);
+        {codec, _Deps1} ->
             {error, {member_uses_codec, Property, OrigMember}};
-        {false, Deps1} ->
-            Key = {Mod, TypeRef, Args},
-            case maps:is_key(Key, Visited) of
-                true ->
-                    {error, {member_not_object, Property, OrigMember}};
-                false ->
-                    Type = spectra_type_info:get_type(CurrTI, Name, Arity),
-                    Resolved = spectra_abstract_code:apply_ref_meta(
-                        spectra_type:propagate_params(
-                            Ref, spectra_util:apply_args(CurrTI, Type, Args)
-                        ),
-                        RefMeta
-                    ),
-                    resolve_to_object(
-                        CurrTI, Resolved, OrigMember, Property, Config, Visited#{Key => true}, Deps1
-                    )
-            end
-    end;
-resolve_to_object(
-    CurrTI,
-    #sp_remote_type{mfargs = {Mod, Name, Args}, arity = Arity, meta = RefMeta} = Ref,
-    OrigMember,
-    Property,
-    Config,
-    Visited,
-    Deps0
-) ->
-    TypeRef = {type, Name, Arity},
-    case has_active_codec(CurrTI, Mod, TypeRef, Ref, Config, Deps0) of
-        {true, _Deps1} ->
-            {error, {member_uses_codec, Property, OrigMember}};
-        {false, Deps1} ->
-            Key = {Mod, TypeRef, Args},
-            case maps:is_key(Key, Visited) of
-                true ->
-                    {error, {member_not_object, Property, OrigMember}};
-                false ->
-                    RemoteTI = spectra_module_types:get(Mod, Config),
-                    Deps2 = Deps1#{Mod => true},
-                    Type = spectra_type_info:get_type(RemoteTI, Name, Arity),
-                    Resolved = spectra_abstract_code:apply_ref_meta(
-                        spectra_type:propagate_params(
-                            Ref, spectra_util:apply_args(RemoteTI, Type, Args)
-                        ),
-                        RefMeta
-                    ),
-                    resolve_to_object(
-                        RemoteTI,
-                        Resolved,
-                        OrigMember,
-                        Property,
-                        Config,
-                        Visited#{Key => true},
-                        Deps2
-                    )
-            end
+        {cycle, _Deps1} ->
+            {error, {member_not_object, Property, OrigMember}}
     end;
 resolve_to_object(
     CurrTI,
@@ -867,6 +809,69 @@ resolve_to_object(CurrTI, #sp_rec{} = Rec, _OrigMember, _Property, _Config, _Vis
     {ok, CurrTI, Rec, Deps};
 resolve_to_object(_CurrTI, _Other, OrigMember, Property, _Config, _Visited, _Deps) ->
     {error, {member_not_object, Property, OrigMember}}.
+
+%% Follows one type reference, unless a codec handles it or it was followed before.
+-spec expand_type_ref(
+    spectra:type_info(),
+    #sp_user_type_ref{} | #sp_remote_type{},
+    spectra:sp_config(),
+    visited(),
+    deps()
+) ->
+    {ok, spectra:type_info(), spectra:sp_type(), visited(), deps()}
+    | {codec, deps()}
+    | {cycle, deps()}.
+expand_type_ref(
+    CurrTI,
+    #sp_user_type_ref{type_name = Name, variables = Args, arity = Arity, meta = Meta} = Ref,
+    Config,
+    Visited,
+    Deps
+) ->
+    Mod = spectra_type_info:get_module(CurrTI),
+    expand_type_ref(CurrTI, Ref, {Mod, {type, Name, Arity}, Args}, Meta, Config, Visited, Deps);
+expand_type_ref(
+    CurrTI,
+    #sp_remote_type{mfargs = {Mod, Name, Args}, arity = Arity, meta = Meta} = Ref,
+    Config,
+    Visited,
+    Deps
+) ->
+    expand_type_ref(CurrTI, Ref, {Mod, {type, Name, Arity}, Args}, Meta, Config, Visited, Deps).
+
+-spec expand_type_ref(
+    spectra:type_info(),
+    #sp_user_type_ref{} | #sp_remote_type{},
+    visited_key(),
+    spectra:sp_type_meta(),
+    spectra:sp_config(),
+    visited(),
+    deps()
+) ->
+    {ok, spectra:type_info(), spectra:sp_type(), visited(), deps()}
+    | {codec, deps()}
+    | {cycle, deps()}.
+expand_type_ref(
+    CurrTI, Ref, {Mod, {type, Name, Arity} = TypeRef, Args} = Key, Meta, Config, Visited, Deps0
+) ->
+    case has_active_codec(CurrTI, Mod, TypeRef, Ref, Config, Deps0) of
+        {true, Deps1} ->
+            {codec, Deps1};
+        {false, Deps1} when is_map_key(Key, Visited) ->
+            {cycle, Deps1};
+        {false, Deps1} ->
+            TargetTI =
+                case Ref of
+                    #sp_user_type_ref{} -> CurrTI;
+                    #sp_remote_type{} -> spectra_module_types:get(Mod, Config)
+                end,
+            Type = spectra_type_info:get_type(TargetTI, Name, Arity),
+            Resolved = spectra_abstract_code:apply_ref_meta(
+                spectra_type:propagate_params(Ref, spectra_util:apply_args(TargetTI, Type, Args)),
+                Meta
+            ),
+            {ok, TargetTI, Resolved, Visited#{Key => true}, Deps1#{Mod => true}}
+    end.
 
 -spec extract_object_tag(
     spectra:type_info(),
@@ -951,7 +956,7 @@ find_rec_field(Property, [_ | Rest]) ->
     find_rec_field(Property, Rest).
 
 -spec extract_tag_literal(
-    spectra:type_info(), spectra:sp_type(), spectra:sp_config(), map(), deps()
+    spectra:type_info(), spectra:sp_type(), spectra:sp_config(), visited(), deps()
 ) -> {ok, atom(), binary(), deps()} | error.
 extract_tag_literal(
     _TypeInfo,
@@ -961,62 +966,16 @@ extract_tag_literal(
     Deps
 ) when is_atom(Atom), Atom =/= undefined, Atom =/= nil, not is_boolean(Atom) ->
     {ok, Atom, Bin, Deps};
-extract_tag_literal(
-    TypeInfo,
-    #sp_user_type_ref{type_name = Name, variables = Args, arity = Arity, meta = RefMeta} = Ref,
-    Config,
-    Visited,
-    Deps0
-) ->
-    Mod = spectra_type_info:get_module(TypeInfo),
-    TypeRef = {type, Name, Arity},
-    Key = {Mod, TypeRef, Args},
-    case maps:is_key(Key, Visited) of
-        true ->
+extract_tag_literal(TypeInfo, Ref, Config, Visited, Deps0) when
+    is_record(Ref, sp_user_type_ref); is_record(Ref, sp_remote_type)
+->
+    case expand_type_ref(TypeInfo, Ref, Config, Visited, Deps0) of
+        {ok, TargetTI, Resolved, Visited1, Deps1} ->
+            extract_tag_literal(TargetTI, Resolved, Config, Visited1, Deps1);
+        {codec, _Deps1} ->
             error;
-        false ->
-            case has_active_codec(TypeInfo, Mod, TypeRef, Ref, Config, Deps0) of
-                {true, _Deps1} ->
-                    error;
-                {false, Deps1} ->
-                    Type = spectra_type_info:get_type(TypeInfo, Name, Arity),
-                    Resolved = spectra_abstract_code:apply_ref_meta(
-                        spectra_type:propagate_params(
-                            Ref, spectra_util:apply_args(TypeInfo, Type, Args)
-                        ),
-                        RefMeta
-                    ),
-                    extract_tag_literal(TypeInfo, Resolved, Config, Visited#{Key => true}, Deps1)
-            end
-    end;
-extract_tag_literal(
-    TypeInfo,
-    #sp_remote_type{mfargs = {Mod, Name, Args}, arity = Arity, meta = RefMeta} = Ref,
-    Config,
-    Visited,
-    Deps0
-) ->
-    TypeRef = {type, Name, Arity},
-    Key = {Mod, TypeRef, Args},
-    case maps:is_key(Key, Visited) of
-        true ->
-            error;
-        false ->
-            case has_active_codec(TypeInfo, Mod, TypeRef, Ref, Config, Deps0) of
-                {true, _Deps1} ->
-                    error;
-                {false, Deps1} ->
-                    RemoteTI = spectra_module_types:get(Mod, Config),
-                    Deps2 = Deps1#{Mod => true},
-                    Type = spectra_type_info:get_type(RemoteTI, Name, Arity),
-                    Resolved = spectra_abstract_code:apply_ref_meta(
-                        spectra_type:propagate_params(
-                            Ref, spectra_util:apply_args(RemoteTI, Type, Args)
-                        ),
-                        RefMeta
-                    ),
-                    extract_tag_literal(RemoteTI, Resolved, Config, Visited#{Key => true}, Deps2)
-            end
+        {cycle, _Deps1} ->
+            error
     end;
 extract_tag_literal(_TypeInfo, _Type, _Config, _Visited, _Deps) ->
     error.
@@ -1200,58 +1159,22 @@ build_injected_info(runtime, Property, MissingTypes, TaggedEntries) ->
     }.
 
 -spec is_missing_type(
-    spectra:type_info(), spectra:sp_type(), spectra:sp_config(), map(), deps()
+    spectra:type_info(), spectra:sp_type(), spectra:sp_config(), visited(), deps()
 ) -> {boolean(), deps()}.
 is_missing_type(_TypeInfo, #sp_literal{value = Value}, _Config, _Visited, Deps) when
     Value =:= undefined orelse Value =:= nil
 ->
     {true, Deps};
-is_missing_type(
-    TypeInfo,
-    #sp_user_type_ref{type_name = Name, variables = Args, arity = Arity} = Ref,
-    Config,
-    Visited,
-    Deps0
-) ->
-    Module = spectra_type_info:get_module(TypeInfo),
-    TypeRef = {type, Name, Arity},
-    case has_active_codec(TypeInfo, Module, TypeRef, Ref, Config, Deps0) of
-        {true, Deps1} ->
+is_missing_type(TypeInfo, Ref, Config, Visited, Deps0) when
+    is_record(Ref, sp_user_type_ref); is_record(Ref, sp_remote_type)
+->
+    case expand_type_ref(TypeInfo, Ref, Config, Visited, Deps0) of
+        {ok, TargetTI, Resolved, Visited1, Deps1} ->
+            is_missing_type(TargetTI, Resolved, Config, Visited1, Deps1);
+        {codec, Deps1} ->
             {false, Deps1};
-        {false, Deps1} ->
-            Key = {Module, TypeRef, Args},
-            case maps:is_key(Key, Visited) of
-                true ->
-                    {false, Deps1};
-                false ->
-                    Type = spectra_type_info:get_type(TypeInfo, Name, Arity),
-                    TypeWithoutVars = spectra_util:apply_args(TypeInfo, Type, Args),
-                    is_missing_type(TypeInfo, TypeWithoutVars, Config, Visited#{Key => true}, Deps1)
-            end
-    end;
-is_missing_type(
-    TypeInfo,
-    #sp_remote_type{mfargs = {Mod, Name, Args}, arity = Arity} = Ref,
-    Config,
-    Visited,
-    Deps0
-) ->
-    TypeRef = {type, Name, Arity},
-    case has_active_codec(TypeInfo, Mod, TypeRef, Ref, Config, Deps0) of
-        {true, Deps1} ->
-            {false, Deps1};
-        {false, Deps1} ->
-            Key = {Mod, TypeRef, Args},
-            case maps:is_key(Key, Visited) of
-                true ->
-                    {false, Deps1};
-                false ->
-                    RemoteTI = spectra_module_types:get(Mod, Config),
-                    Deps2 = Deps1#{Mod => true},
-                    RemoteType = spectra_type_info:get_type(RemoteTI, Name, Arity),
-                    TypeResolved = spectra_util:apply_args(RemoteTI, RemoteType, Args),
-                    is_missing_type(RemoteTI, TypeResolved, Config, Visited#{Key => true}, Deps2)
-            end
+        {cycle, Deps1} ->
+            {false, Deps1}
     end;
 is_missing_type(TypeInfo, #sp_union{types = [_ | _] = SubTypes}, Config, Visited, Deps0) ->
     all_missing(TypeInfo, SubTypes, Config, Visited, Deps0);
@@ -1259,7 +1182,7 @@ is_missing_type(_TypeInfo, _Type, _Config, _Visited, Deps) ->
     {false, Deps}.
 
 -spec all_missing(
-    spectra:type_info(), [spectra:sp_type()], spectra:sp_config(), map(), deps()
+    spectra:type_info(), [spectra:sp_type()], spectra:sp_config(), visited(), deps()
 ) -> {boolean(), deps()}.
 all_missing(_TypeInfo, [], _Config, _Visited, Deps) ->
     {true, Deps};
