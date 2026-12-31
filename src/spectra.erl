@@ -74,7 +74,10 @@
 -type literal_value() :: integer() | atom() | [].
 -type record_field() :: #sp_rec_field{}.
 -type decode_option() ::
-    pre_decoded | {pre_decoded, boolean()} | {unknown_fields, unknown_fields()}.
+    pre_decoded
+    | {pre_decoded, boolean()}
+    | {float_decoding, float_decoding()}
+    | {unknown_fields, unknown_fields()}.
 -type encode_option() :: pre_encoded | {pre_encoded, boolean()} | {nil_fields, omit | null}.
 -type schema_option() ::
     pre_encoded | {pre_encoded, boolean()} | {unknown_fields, unknown_fields()}.
@@ -99,6 +102,23 @@ A whole value whose type can be missing encodes the missing value as `null`;
 its schema allows `null` unless the setting is `omit`.
 """.
 -type nil_fields() :: omit_or_null | omit | null.
+-doc """
+How JSON decoding handles whole-number values for `float()`. Set it with
+`{spectra, [{float_decoding, Value}]}` or per call via `decode/5`.
+
+- `allow_integers` (the default): whole-number JSON values (such as `1`)
+  are accepted for `float()` and converted with `float/1`, matching the
+  generated JSON Schema (`{"type": "number", "format": "float"}`). Because
+  union members are tried in declaration order, a `float()` branch (or
+  record/map with `float()` fields) appearing before an integer branch will
+  match whole numbers as floats. Integers outside IEEE-754 float range still
+  return a `type_mismatch` error.
+- `strict`: JSON decoding for `float()` only accepts floating-point JSON
+  numbers and rejects whole-number JSON values with `type_mismatch`.
+
+Encoding `float()` always requires an Erlang float regardless of this setting.
+""".
+-type float_decoding() :: allow_integers | strict.
 -doc """
 How unknown object keys are handled when decoding JSON objects and generating
 JSON Schemas / OpenAPI schemas. Set it with `{spectra, [{unknown_fields, Value}]}`,
@@ -180,6 +200,7 @@ Return type for codec `decode/4` callbacks. See `spectra_codec`.
     codec_key/0,
     module_types_cache/0,
     nil_fields/0,
+    float_decoding/0,
     unknown_fields/0,
     schema_option/0,
     sp_config/0
@@ -228,6 +249,10 @@ Decodes data from the specified format into an Erlang term based on type informa
 Accepts an options list. Supported options:
 - `pre_decoded`: The input is already a decoded term (e.g. a JSON map from a web framework).
   Skips the deserialization step and passes the value directly to the type decoder.
+- `{float_decoding, allow_integers | strict}`: How JSON decoding handles whole-number
+  values for `float()` for this call only (nested values included). Overrides the
+  `float_decoding` application setting (see `t:float_decoding/0`). Raises `badarg`
+  when the value is not `allow_integers` or `strict`.
 - `{unknown_fields, ignore | reject}`: Overrides the `unknown_fields` application
   setting for this call only (see `t:unknown_fields/0`). Raises `badarg` when the
   value is not `ignore` or `reject`. The error's stack frame holds the arity
@@ -251,7 +276,7 @@ Accepts an options list. Supported options:
     {ok, dynamic()} | {error, [error()]}.
 decode(Format, ModuleOrTypeInfo, TypeOrRef, Data, Options) ->
     Config =
-        case unknown_fields_config(get_config(), Options) of
+        case decode_config(get_config(), Options) of
             {ok, DecodeConfig} ->
                 DecodeConfig;
             {error, Cause} ->
@@ -260,6 +285,14 @@ decode(Format, ModuleOrTypeInfo, TypeOrRef, Data, Options) ->
     with_type_info(ModuleOrTypeInfo, Config, fun(TypeInfo) ->
         do_decode(Format, TypeInfo, TypeOrRef, Data, Options, Config)
     end).
+
+-spec decode_config(sp_config(), [decode_option()]) ->
+    {ok, sp_config()} | {error, {float_decoding | unknown_fields, {invalid_option, term()}}}.
+decode_config(Config, Options) ->
+    case unknown_fields_config(Config, Options) of
+        {ok, NewConfig} -> float_decoding_config(NewConfig, Options);
+        {error, _} = Err -> Err
+    end.
 
 -spec do_decode(
     Format :: atom(),
@@ -741,6 +774,16 @@ unknown_fields_config(Config, Options) ->
             {error, {unknown_fields, {invalid_option, Value}}}
     end.
 
+-spec float_decoding_config(sp_config(), [decode_option()]) ->
+    {ok, sp_config()} | {error, {float_decoding, {invalid_option, term()}}}.
+float_decoding_config(Config, Options) ->
+    case proplists:get_value(float_decoding, Options, Config#sp_config.float_decoding) of
+        Value when Value =:= allow_integers; Value =:= strict ->
+            {ok, Config#sp_config{float_decoding = Value}};
+        Value ->
+            {error, {float_decoding, {invalid_option, Value}}}
+    end.
+
 -spec get_config() -> sp_config().
 get_config() ->
     #sp_config{
@@ -749,6 +792,9 @@ get_config() ->
         ),
         codecs = application:get_env(spectra, codecs, #{}),
         nil_fields = valid_nil_fields(application:get_env(spectra, nil_fields, omit_or_null)),
+        float_decoding = valid_float_decoding(
+            application:get_env(spectra, float_decoding, allow_integers)
+        ),
         unknown_fields = valid_unknown_fields(application:get_env(spectra, unknown_fields, ignore))
     }.
 
@@ -764,6 +810,11 @@ valid_nil_fields(omit) -> omit;
 valid_nil_fields(null) -> null;
 valid_nil_fields(Value) -> erlang:error({invalid_config, nil_fields, Value}).
 
+-spec valid_float_decoding(term()) -> float_decoding().
+valid_float_decoding(allow_integers) -> allow_integers;
+valid_float_decoding(strict) -> strict;
+valid_float_decoding(Value) -> erlang:error({invalid_config, float_decoding, Value}).
+
 -spec valid_unknown_fields(term()) -> unknown_fields().
 valid_unknown_fields(ignore) -> ignore;
 valid_unknown_fields(reject) -> reject;
@@ -771,8 +822,9 @@ valid_unknown_fields(Value) -> erlang:error({invalid_config, unknown_fields, Val
 
 -doc """
 Formats the `badarg` errors raised by `encode/5` for an invalid `nil_fields`
-option and by `decode/5` and `schema/4` for an invalid `unknown_fields` option.
-Called by `erl_error` and by Elixir to build the error message.
+option, by `decode/5` for an invalid `float_decoding` option, and by `decode/5`
+and `schema/4` for an invalid `unknown_fields` option. Called by `erl_error` and
+by Elixir to build the error message.
 """.
 -spec format_error(Reason :: term(), StackTrace :: erlang:stacktrace()) ->
     #{pos_integer() | general => unicode:chardata()}.
@@ -780,7 +832,7 @@ format_error(badarg, [{_M, _F, Arity, Info} | _]) when is_integer(Arity), Arity 
     #{cause := Cause} = proplists:get_value(error_info, Info),
     #{Arity => format_cause(Cause)}.
 
--spec format_cause({nil_fields | unknown_fields, term()}) -> unicode:chardata().
+-spec format_cause({nil_fields | float_decoding | unknown_fields, term()}) -> unicode:chardata().
 format_cause({nil_fields, null_with_omit_setting}) ->
     <<
         "{nil_fields, null} is not allowed when the nil_fields setting is omit, "
@@ -793,6 +845,10 @@ format_cause({nil_fields, omit_with_null_setting}) ->
     >>;
 format_cause({nil_fields, {invalid_option, Value}}) ->
     io_lib:format("the nil_fields option must be null or omit, got: ~tp", [Value]);
+format_cause({float_decoding, {invalid_option, Value}}) ->
+    io_lib:format(
+        "the float_decoding option must be allow_integers or strict, got: ~tp", [Value]
+    );
 format_cause({unknown_fields, {invalid_option, Value}}) ->
     io_lib:format("the unknown_fields option must be ignore or reject, got: ~tp", [Value]).
 

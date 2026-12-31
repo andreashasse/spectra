@@ -126,7 +126,7 @@ Where `Format` is `json_schema`. The `Module` and `Type` arguments are the same 
 
 ### Options
 
-All three functions accept an optional `Options` list as the last argument. `encode` also accepts `{nil_fields, null | omit}` (see [Encoding missing values as `null`](#encoding-missing-values-as-null)), and `decode` and `schema` accept `{unknown_fields, ignore | reject}` (see [Extra Fields in JSON (Deserialization)](#extra-fields-in-json-deserialization)). Two options skip the outer serialization layer — useful when integrating with a web framework that handles JSON encoding/decoding:
+All three functions accept an optional `Options` list as the last argument. `encode` also accepts `{nil_fields, null | omit}` (see [Encoding missing values as `null`](#encoding-missing-values-as-null)), `decode` accepts `{float_decoding, allow_integers | strict}` (see [Decoding `float()` from JSON](#decoding-float-from-json)), and `decode` and `schema` accept `{unknown_fields, ignore | reject}` (see [Extra Fields in JSON (Deserialization)](#extra-fields-in-json-deserialization)). Two options skip the outer serialization layer — useful when integrating with a web framework that handles JSON encoding/decoding:
 
 | Option | Function | Effect |
 |--------|----------|--------|
@@ -854,6 +854,37 @@ The behavior depends on whether fields are mandatory (`:=`) or optional (`=>`):
 ### Maps with Typed and Literal Fields
 
 When a map has both typed fields (e.g., `binary() => integer()`) and exact literal fields (`:=`), the literal fields take precedence for their specific keys. For predictable behavior, use exact fields (`:=`) for literal values.
+
+### Decoding `float()` from JSON
+
+JSON has no separate integer and float types (e.g. JavaScript `JSON.stringify(1.0)` produces `"1"`), and Spectra's generated JSON Schema for `float()` (`{"type": "number", "format": "float"}`) accepts whole numbers. By default, decoding JSON for `float()` accepts whole-number JSON values and converts them with `float/1` (integers outside IEEE-754 float range still return `type_mismatch`). Encoding `float()` always requires an Erlang float.
+
+Because union members are tried in declaration order, under `allow_integers` a `float()` branch (or a record/map with `float()` fields) appearing before an integer branch will match whole numbers as floats (converting them with `float/1`, which can lose precision for integers beyond `2^53`). For example, `float() | integer()` decodes `1` as `1.0`, and `#a{v :: float()} | #b{v :: integer()}` decodes `{"v": 3}` as `#a{v = 3.0}`. Put integer branches before float branches, use `number()`, or set `float_decoding` to `strict` if you want whole numbers to match the integer branch.
+
+The `float_decoding` application setting controls this globally:
+
+| `float_decoding` | JSON decoding for `float()` |
+|---|---|
+| `allow_integers` (default) | Accepts whole-number JSON values and converts them with `float/1` |
+| `strict` | Accepts only floating-point JSON numbers; rejects whole numbers with `type_mismatch` |
+
+```erlang
+%% sys.config
+{spectra, [{float_decoding, strict}]}
+```
+
+```elixir
+# config/config.exs
+config :spectra, :float_decoding, :strict
+```
+
+You can also override the setting per call via `spectra:decode/5`:
+
+```erlang
+spectra:decode(json, my_module, pos, Json, [{float_decoding, strict}]).
+```
+
+The option applies to the whole value, nested records, maps and lists included. Passing a value other than `allow_integers` or `strict` raises `badarg` (`ArgumentError` in Elixir) without including the decoded data in the stack trace. An unknown application setting raises `{invalid_config, float_decoding, Value}`.
 
 ### `term()` | `any()`
 
