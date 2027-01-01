@@ -37,6 +37,8 @@
 -spectra(#{type_parameters => #{min_length => 3}}).
 -type long_name() :: name().
 -type constrained_alias_key_map() :: #{long_name() => binary()}.
+-type map_key_improper_val_map() :: #{map() := maybe_improper_list(1, port())}.
+-type mixed_literal_and_float_key_map() :: #{'1.5' => integer(), float() => integer()}.
 
 %%====================================================================
 %% decode Tests - JSON binary to Erlang term
@@ -265,4 +267,30 @@ encode_missing_literal_key_not_in_type_test() ->
     ?assertMatch(
         {error, [#sp_error{type = not_matched_fields}]},
         spectra:encode(json, ?MODULE, exact_nil_key_map, #{undefined => <<"x">>})
+    ).
+
+encode_map_key_improper_val_raises_type_not_supported_test() ->
+    ?assertError(
+        {type_not_supported, _},
+        spectra:encode(
+            json,
+            ?MODULE,
+            map_key_improper_val_map,
+            #{#{'' => {{}}} => [1, 1]},
+            [pre_encoded]
+        )
+    ).
+
+encode_mixed_literal_and_float_key_collision_test() ->
+    ?assertMatch(
+        {error, [
+            #sp_error{type = type_mismatch, ctx = #{message := <<"collides with literal field">>}}
+        ]},
+        spectra:encode(
+            json,
+            ?MODULE,
+            mixed_literal_and_float_key_map,
+            #{1.5 => 2},
+            [pre_encoded]
+        )
     ).

@@ -449,7 +449,7 @@ map_typed_field_to_json_list(
     Fun = fun({Key, Value}, {FieldsAcc, RemainingAcc}) ->
         case to_json_map_key(TypeInfo, KeyType, Key, Config) of
             {ok, KeyJson} ->
-                case maps:is_key(key_to_binary(KeyJson), LiteralBinaryNames) of
+                case is_literal_key_collision(KeyJson, LiteralBinaryNames) of
                     true ->
                         {error, [
                             sp_error:type_mismatch(KeyType, Key, #{
@@ -484,6 +484,15 @@ map_typed_field_to_json_list(
         end
     end,
     spectra_util:fold_until_error(Fun, {[], []}, DataList).
+
+-spec is_literal_key_collision(dynamic(), #{binary() => true}) -> boolean().
+is_literal_key_collision(_Key, LiteralBinaryNames) when map_size(LiteralBinaryNames) =:= 0 ->
+    false;
+is_literal_key_collision(Key, LiteralBinaryNames) ->
+    case maybe_key_to_binary(Key) of
+        {ok, KeyBin} -> maps:is_key(KeyBin, LiteralBinaryNames);
+        error -> false
+    end.
 
 %% JSON object keys are always strings, so atom literals (including booleans,
 %% `nil` and `undefined`) are written by name. The inverse of from_json_map_key/4.
@@ -1092,7 +1101,7 @@ disc_to_json(TypeInfo, Type, Data, Config) ->
 encode_with_injected_tag(TypeInfo, Member, Data, PropName, TagBin, Config) ->
     case to_json(TypeInfo, Member, Data, Config) of
         {ok, EncodedMap} when is_map(EncodedMap) ->
-            case [K || K <- maps:keys(EncodedMap), key_to_binary(K) =:= PropName] of
+            case [K || K <- maps:keys(EncodedMap), maybe_key_to_binary(K) =:= {ok, PropName}] of
                 [] ->
                     {ok, EncodedMap#{PropName => TagBin}};
                 [Key | _] ->
@@ -1109,11 +1118,12 @@ encode_with_injected_tag(TypeInfo, Member, Data, PropName, TagBin, Config) ->
     end.
 
 %% Typed map fields keep their Erlang keys until json:encode/1 runs.
--spec key_to_binary(json:encode_value()) -> binary().
-key_to_binary(Key) when is_binary(Key) -> Key;
-key_to_binary(Key) when is_atom(Key) -> atom_to_binary(Key, utf8);
-key_to_binary(Key) when is_integer(Key) -> integer_to_binary(Key);
-key_to_binary(Key) -> iolist_to_binary(json:encode(Key)).
+-spec maybe_key_to_binary(dynamic()) -> {ok, binary()} | error.
+maybe_key_to_binary(Key) when is_binary(Key) -> {ok, Key};
+maybe_key_to_binary(Key) when is_atom(Key) -> {ok, atom_to_binary(Key, utf8)};
+maybe_key_to_binary(Key) when is_integer(Key) -> {ok, integer_to_binary(Key)};
+maybe_key_to_binary(Key) when is_float(Key) -> {ok, float_to_binary(Key, [short])};
+maybe_key_to_binary(_Key) -> error.
 
 -spec disc_map_to_json(
     spectra:type_info(),
