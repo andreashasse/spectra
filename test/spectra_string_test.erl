@@ -85,8 +85,8 @@ simple_types_test() ->
             "not_a_number"
         )
     ),
-    ?assertMatch(
-        {error, [#sp_error{type = type_mismatch}]},
+    ?assertEqual(
+        {ok, 42.0},
         spectra_test_util:from_string(TypeInfo, #sp_simple_type{type = float}, "42")
     ),
 

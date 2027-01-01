@@ -862,15 +862,8 @@ check_type_from_json(atom, Json, _Config) when is_binary(Json) ->
         error:badarg ->
             false
     end;
-check_type_from_json(float, Json, #sp_config{float_decoding = allow_integers}) when
-    is_integer(Json)
-->
-    try
-        {true, float(Json)}
-    catch
-        error:badarg ->
-            false
-    end;
+check_type_from_json(float, Json, Config) ->
+    spectra_util:decode_float(Json, Config);
 check_type_from_json(map, Json, _Config) when is_map(Json) ->
     {true, Json};
 check_type_from_json(Type, Json, _Config) ->

@@ -120,18 +120,18 @@ its schema allows `null` unless the setting is `omit`.
 """.
 -type nil_fields() :: omit_or_null | omit | null.
 -doc """
-How JSON decoding handles whole-number values for `float()`. Set it with
+How decoding handles whole numbers for `float()`, in all formats. Set it with
 `{spectra, [{float_decoding, Value}]}` or per call via `decode/5`.
 
-- `allow_integers` (the default): whole-number JSON values (such as `1`)
+- `allow_integers` (the default): whole numbers (such as `1`)
   are accepted for `float()` and converted with `float/1`, matching the
   generated JSON Schema (`{"type": "number", "format": "float"}`). Because
   union members are tried in declaration order, a `float()` branch (or
   record/map with `float()` fields) appearing before an integer branch will
   match whole numbers as floats. Integers outside IEEE-754 float range still
   return a `type_mismatch` error.
-- `strict`: JSON decoding for `float()` only accepts floating-point JSON
-  numbers and rejects whole-number JSON values with `type_mismatch`.
+- `strict`: `float()` only accepts numbers with a decimal point or an exponent
+  and rejects whole numbers with `type_mismatch`.
 
 Encoding `float()` always requires an Erlang float regardless of this setting.
 """.
@@ -269,8 +269,8 @@ Decodes data from the specified format into an Erlang term based on type informa
 Accepts an options list. Supported options:
 - `pre_decoded`: The input is already a decoded term (e.g. a JSON map from a web framework).
   Skips the deserialization step and passes the value directly to the type decoder.
-- `{float_decoding, allow_integers | strict}`: How JSON decoding handles whole-number
-  values for `float()` for this call only (nested values included). Overrides the
+- `{float_decoding, allow_integers | strict}`: How decoding handles whole
+  numbers for `float()` for this call only (nested values included). Overrides the
   `float_decoding` application setting (see `t:float_decoding/0`). Raises `badarg`
   when the value is not `allow_integers` or `strict`.
 - `{unknown_fields, ignore | reject}`: Overrides the `unknown_fields` application
