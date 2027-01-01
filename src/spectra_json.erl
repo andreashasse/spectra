@@ -462,6 +462,15 @@ map_typed_field_to_json_list(TypeInfo, KeyType, ValueType, LiteralBinaryNames, D
     end,
     spectra_util:fold_until_error(Fun, {[], []}, DataList).
 
+-spec is_literal_key_collision(dynamic(), #{binary() => true}) -> boolean().
+is_literal_key_collision(_Key, LiteralBinaryNames) when map_size(LiteralBinaryNames) =:= 0 ->
+    false;
+is_literal_key_collision(Key, LiteralBinaryNames) ->
+    case maybe_key_to_binary(Key) of
+        {ok, KeyBin} -> maps:is_key(KeyBin, LiteralBinaryNames);
+        error -> false
+    end.
+
 %% JSON object keys are always strings, so atom literals (including booleans,
 %% `nil` and `undefined`) are written by name. The inverse of from_json_map_key/4.
 -spec to_json_map_key(
@@ -1055,15 +1064,6 @@ maybe_key_to_binary(Key) when is_atom(Key) -> {ok, atom_to_binary(Key, utf8)};
 maybe_key_to_binary(Key) when is_integer(Key) -> {ok, integer_to_binary(Key)};
 maybe_key_to_binary(Key) when is_float(Key) -> {ok, float_to_binary(Key, [short])};
 maybe_key_to_binary(_Key) -> error.
-
--spec is_literal_key_collision(dynamic(), #{binary() => true}) -> boolean().
-is_literal_key_collision(_Key, LiteralBinaryNames) when map_size(LiteralBinaryNames) =:= 0 ->
-    false;
-is_literal_key_collision(Key, LiteralBinaryNames) ->
-    case maybe_key_to_binary(Key) of
-        {ok, KeyBin} -> maps:is_key(KeyBin, LiteralBinaryNames);
-        error -> false
-    end.
 
 -spec disc_map_to_json(
     spectra:type_info(),
