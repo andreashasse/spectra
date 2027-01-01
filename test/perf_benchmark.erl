@@ -74,6 +74,43 @@
 
 -type employees() :: [#employee{}].
 
+%% Nullable records/maps and typed maps exercising missing-value checks
+-type alias_undef() :: undefined.
+-type opt_bin() :: binary() | undefined.
+-type opt_aliased() :: binary() | alias_undef().
+-type opt_both() :: binary() | nil | undefined.
+
+-record(nullable_profile, {
+    id :: pos_integer(),
+    nickname :: opt_bin(),
+    bio :: binary() | undefined,
+    notes :: opt_aliased(),
+    fallback :: opt_both(),
+    manager_note :: binary() | nil,
+    secondary_email :: opt_aliased(),
+    badge :: integer() | undefined,
+    tag :: binary() | undefined,
+    label :: binary() | nil
+}).
+
+-type nullable_profiles() :: [#nullable_profile{}].
+
+-type nullable_profile_map() :: #{
+    id := pos_integer(),
+    nickname := opt_bin(),
+    bio := binary() | undefined,
+    notes := opt_aliased(),
+    fallback := opt_both(),
+    manager_note := binary() | nil,
+    secondary_email := opt_aliased(),
+    badge := integer() | undefined,
+    tag := binary() | undefined,
+    label := binary() | nil
+}.
+
+-type nullable_profile_maps() :: [nullable_profile_map()].
+-type nullable_metadata() :: #{binary() => opt_aliased()}.
+
 run() ->
     {ok, _} = application:ensure_all_started(spectra),
     application:set_env(spectra, module_types_cache, persistent),
@@ -95,6 +132,58 @@ run() ->
     io:format("~n=== JSON Encode Benchmark ===~n"),
     run_encode_benchmark(Employees),
 
+    % Nullable records/maps and typed map benchmarks
+    AbsentJson = iolist_to_binary(json:encode([#{<<"id">> => I} || I <- lists:seq(1, 100)])),
+    {ok, NullProfiles} = spectra:decode(json, ?MODULE, nullable_profiles, AbsentJson),
+    PresentMaps = [
+        #{
+            id => I,
+            nickname => <<"nick">>,
+            bio => <<"bio">>,
+            notes => <<"notes">>,
+            fallback => <<"fb">>,
+            manager_note => <<"mgr">>,
+            secondary_email => <<"a@b.com">>,
+            badge => 42,
+            tag => <<"t">>,
+            label => <<"lbl">>
+        }
+     || I <- lists:seq(1, 100)
+    ],
+    TypedMap =
+        #{
+            integer_to_binary(I) =>
+                case I rem 5 of
+                    0 -> <<"value">>;
+                    _ -> undefined
+                end
+         || I <- lists:seq(1, 500)
+        },
+
+    io:format("~n=== Nullable Records Decode (absent fields, 100 items) ===~n"),
+    run_benchmark(
+        fun() -> {ok, _} = spectra:decode(json, ?MODULE, nullable_profiles, AbsentJson) end,
+        "decode"
+    ),
+
+    io:format("~n=== Nullable Records Encode (nil/undefined fields, 100 items) ===~n"),
+    run_benchmark(
+        fun() -> {ok, _} = spectra:encode(json, ?MODULE, nullable_profiles, NullProfiles) end,
+        "encode"
+    ),
+
+    io:format("~n=== Nullable Maps Encode (present non-nil fields, 100 items) ===~n"),
+    run_benchmark(
+        fun() -> {ok, _} = spectra:encode(json, ?MODULE, nullable_profile_maps, PresentMaps) end,
+        "encode"
+    ),
+
+    io:format("~n=== Typed Map Encode (500 entries, 400 undefined + 100 binary) ===~n"),
+    run_benchmark(
+        fun() -> {ok, _} = spectra:encode(json, ?MODULE, nullable_metadata, TypedMap) end,
+        "encode"
+    ),
+
     ok.
 
 run_decode_benchmark(JsonBinary) ->
@@ -113,6 +202,7 @@ run_benchmark(Fun, Operation) ->
     % Warm up
     io:format("Warming up (5 iterations)...~n"),
     _ = [Fun() || _ <- lists:seq(1, 5)],
+    erlang:garbage_collect(),
 
     % Run benchmark
     Iterations = 1000,
@@ -136,11 +226,11 @@ run_benchmark(Fun, Operation) ->
     StdDev = math:sqrt(Variance),
 
     io:format("~n--- Results ---~n"),
-    io:format("Mean time:   ~.2f ms~n", [MeanTime / 1000]),
-    io:format("Median time: ~.2f ms~n", [MedianTime / 1000]),
-    io:format("Min time:    ~.2f ms~n", [MinTime / 1000]),
-    io:format("Max time:    ~.2f ms~n", [MaxTime / 1000]),
-    io:format("Std dev:     ~.2f ms~n", [StdDev / 1000]),
+    io:format("Mean time:   ~.3f ms~n", [MeanTime / 1000]),
+    io:format("Median time: ~.3f ms~n", [MedianTime / 1000]),
+    io:format("Min time:    ~.3f ms~n", [MinTime / 1000]),
+    io:format("Max time:    ~.3f ms~n", [MaxTime / 1000]),
+    io:format("Std dev:     ~.3f ms~n", [StdDev / 1000]),
     io:format("Throughput:  ~.2f ~ss/sec~n", [1000000 / MeanTime, Operation]),
 
     ok.

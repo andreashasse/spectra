@@ -58,6 +58,49 @@
 -type remote_opt_shadowed_map() :: #{f := missing_remote_helper:opt_box(shadowed_name())}.
 -type remote_opt_local_undef_map() :: #{f := missing_remote_helper:opt_box(local_undef_alias())}.
 -type branching_map() :: #{f := missing_remote_helper:branching_non_regular(binary())}.
+-type only_nil() :: binary() | nil.
+-type both_undef_first() :: integer() | nil | undefined.
+-type both_nil_first() :: integer() | undefined | nil.
+-type remote_or_undef() :: remote_nullable_bin() | undefined.
+-type remote_or_both() :: remote_nullable_bin() | nil | undefined.
+-type local_loop() :: local_loop().
+-type local_mutual_opt_a() :: local_mutual_opt_b() | undefined.
+-type local_mutual_opt_b() :: local_mutual_opt_a().
+-type local_param_loop(T) :: local_param_loop(T).
+-type local_box_undef() :: local_box(alias_undef()).
+-type local_box_remote() :: local_box(remote_nullable_bin()).
+-type unbound_var_box(T) :: #{val := T, keep := only_undef()}.
+-type unbound_var_undef_box() :: unbound_var_box(undefined).
+-type typed_undef_map() :: #{binary() => only_undef()}.
+-type typed_both_map() :: #{binary() => both_undef_first()}.
+-type typed_atom_map() :: #{binary() => atom()}.
+-type typed_non_matching_remote_map() :: #{integer() => nonexistent_missing_typed_mod:t()}.
+-type alias_nil() :: nil.
+-type local_param_loop_int() :: local_param_loop(integer()).
+-type order_div_undef() :: alias_nil() | local_param_loop(integer()) | alias_undef().
+-type order_div_nil() :: alias_undef() | local_param_loop(integer()) | alias_nil().
+-type var_after_undef(T) :: undefined | T.
+-type var_before_undef(T) :: T | undefined.
+-type var_before_both(T) :: T | nil | undefined.
+-type all_missing_map() :: #{
+    bu := both_undef_first(),
+    bn := both_nil_first(),
+    ou := only_undef(),
+    on := only_nil(),
+    pa := plain_atom()
+}.
+-record(all_missing_rec, {
+    bu :: both_undef_first(),
+    bn :: both_nil_first(),
+    ou :: only_undef(),
+    on :: only_nil(),
+    pa :: plain_atom()
+}).
+
+-record(override_req_rec, {f :: integer()}).
+-record(override_opt_rec, {f :: integer() | undefined}).
+-type override_req_to_undef() :: #override_req_rec{f :: undefined}.
+-type override_opt_to_int() :: #override_opt_rec{f :: integer()}.
 
 update_meta_adds_key_test() ->
     Type = #sp_simple_type{type = integer, meta = #{}},
@@ -646,4 +689,309 @@ branching_non_regular_recursive_type_terminates_test() ->
     ?assertMatch(
         {error, [#sp_error{type = missing_data, location = [f]}]},
         spectra:decode(json, ?MODULE, branching_map, #{}, [pre_decoded])
+    ).
+
+static_missing_info_test() ->
+    TypeInfo = spectra_abstract_code:types_in_module(?MODULE),
+    Config = spectra:get_config(),
+    Get = fun(Name) -> spectra_type_info:get_type(TypeInfo, Name, 0) end,
+    Get1 = fun(Name) ->
+        #sp_type_with_variables{type = Body} = spectra_type_info:get_type(TypeInfo, Name, 1),
+        Body
+    end,
+    Cases = [
+        {plain_atom, []},
+        {only_undef, [undefined]},
+        {aliased_missing, [undefined]},
+        {only_nil, [nil]},
+        {both_undef_first, [undefined, nil]},
+        {both_nil_first, [nil, undefined]},
+        {remote_nullable_bin, dynamic},
+        {remote_or_undef, dynamic},
+        {remote_or_both, [undefined, nil]},
+        {local_loop, []},
+        {local_mutual_opt_b, [undefined]},
+        {local_param_loop_int, dynamic},
+        {local_box_undef, [undefined]},
+        {local_box_remote, dynamic},
+        {order_div_undef, dynamic},
+        {order_div_nil, dynamic}
+    ],
+    lists:foreach(
+        fun({Name, Expected}) ->
+            Type = Get(Name),
+            Actual = spectra_type:static_missing_info(TypeInfo, Type),
+            ?assertEqual({Name, Expected}, {Name, Actual}),
+            case Actual of
+                dynamic ->
+                    ok;
+                List ->
+                    ExpectedCanBe =
+                        case List of
+                            [] -> false;
+                            [First | _] -> {true, First}
+                        end,
+                    RuntimeActual = {
+                        spectra_type:can_be_missing(TypeInfo, Type, Config),
+                        spectra_type:is_missing_value(TypeInfo, Type, undefined, Config),
+                        spectra_type:is_missing_value(TypeInfo, Type, nil, Config)
+                    },
+                    RuntimeExpected = {
+                        ExpectedCanBe,
+                        lists:member(undefined, List),
+                        lists:member(nil, List)
+                    },
+                    ?assertEqual({Name, RuntimeExpected}, {Name, RuntimeActual})
+            end
+        end,
+        Cases
+    ),
+    DanglingRef = #sp_user_type_ref{type_name = does_not_exist_local, variables = [], arity = 0},
+    #sp_type_with_variables{type = #sp_map{fields = [ValField, KeepField]}} =
+        spectra_type_info:get_type(TypeInfo, unbound_var_box, 1),
+    ?assertEqual(
+        {dynamic, dynamic, [undefined], dynamic, dynamic, [undefined, nil]},
+        {
+            spectra_type:static_missing_info(TypeInfo, DanglingRef),
+            ValField#literal_map_field.missing,
+            KeepField#literal_map_field.missing,
+            spectra_type:static_missing_info(TypeInfo, Get1(var_after_undef)),
+            spectra_type:static_missing_info(TypeInfo, Get1(var_before_undef)),
+            spectra_type:static_missing_info(TypeInfo, Get1(var_before_both))
+        }
+    ).
+
+inline_map_arg_to_remote_generic_keeps_dynamic_missing_test() ->
+    LibMod = rev_lib_missing_test,
+    AppMod = rev_app_missing_test,
+    LibCode =
+        "-module(rev_lib_missing_test).\n"
+        "-compile([nowarn_unused_type]).\n"
+        "-type opt() :: binary() | undefined.\n"
+        "-type wrap(T) :: #{w := T}.\n"
+        "-export_type([opt/0, wrap/1]).\n",
+    AppCode =
+        "-module(rev_app_missing_test).\n"
+        "-compile([nowarn_unused_type]).\n"
+        "-type opt() :: binary().\n"
+        "-type t() :: rev_lib_missing_test:wrap(#{f := opt()}).\n"
+        "-export_type([opt/0, t/0]).\n",
+    {ok, LibMod, LibBeam} = spectra_test_compile:compile_module(LibCode),
+    {ok, AppMod, AppBeam} = spectra_test_compile:compile_module(AppCode),
+    LibFile = spectra_test_compile:temp_beam_path("rev_lib_missing_test"),
+    AppFile = spectra_test_compile:temp_beam_path("rev_app_missing_test"),
+    ok = file:write_file(LibFile, LibBeam),
+    ok = file:write_file(AppFile, AppBeam),
+    try
+        {module, LibMod} = code:load_binary(LibMod, LibFile, LibBeam),
+        {module, AppMod} = code:load_binary(AppMod, AppFile, AppBeam),
+        AppTI = spectra_abstract_code:types_in_module(AppMod),
+        #sp_remote_type{mfargs = {LibMod, wrap, [#sp_map{fields = [Field]}]}} =
+            spectra_type_info:get_type(AppTI, t, 0),
+        ?assertEqual(
+            {dynamic, {ok, #{<<"w">> => #{}}}, {ok, #{w => #{f => undefined}}}},
+            {
+                Field#literal_map_field.missing,
+                spectra:encode(json, AppMod, t, #{w => #{f => undefined}}, [pre_encoded]),
+                spectra:decode(json, AppMod, t, #{<<"w">> => #{}}, [pre_decoded])
+            }
+        )
+    after
+        code:purge(AppMod),
+        code:delete(AppMod),
+        code:purge(LibMod),
+        code:delete(LibMod),
+        file:delete(AppFile),
+        file:delete(LibFile)
+    end.
+
+static_missing_info_order_divergence_test() ->
+    Mod = order_divergence_chain_mod,
+    Chain = [
+        io_lib:format("-type c~p() :: c~p().\n", [I, I + 1])
+     || I <- lists:seq(1, 127)
+    ],
+    Code = lists:flatten([
+        "-module(order_divergence_chain_mod).\n"
+        "-compile([nowarn_unused_type]).\n"
+        "-type alias_nil() :: nil.\n"
+        "-type alias_undef() :: undefined.\n",
+        Chain,
+        "-type c128() :: integer().\n"
+        "-type div_undef() :: alias_nil() | c1() | alias_undef().\n"
+        "-type div_nil() :: alias_undef() | c1() | alias_nil().\n"
+        "-type div_undef_map() :: #{f := div_undef()}.\n"
+        "-type div_nil_map() :: #{f := div_nil()}.\n"
+        "-export_type([div_undef/0, div_nil/0, div_undef_map/0, div_nil_map/0]).\n"
+    ]),
+    {ok, Mod, BeamBinary} = spectra_test_compile:compile_module(Code),
+    TempFile = spectra_test_compile:temp_beam_path("order_divergence_chain_mod"),
+    ok = file:write_file(TempFile, BeamBinary),
+    try
+        {module, Mod} = code:load_binary(Mod, TempFile, BeamBinary),
+        TypeInfo = spectra_abstract_code:types_in_module(Mod),
+        DivUndef = spectra_type_info:get_type(TypeInfo, div_undef, 0),
+        DivNil = spectra_type_info:get_type(TypeInfo, div_nil, 0),
+        Config = spectra:get_config(),
+        ?assertEqual(
+            {
+                dynamic,
+                dynamic,
+                false,
+                false,
+                {ok, #{<<"f">> => null}},
+                {ok, #{<<"f">> => null}}
+            },
+            {
+                spectra_type:static_missing_info(TypeInfo, DivUndef),
+                spectra_type:static_missing_info(TypeInfo, DivNil),
+                spectra_type:is_missing_value(TypeInfo, DivUndef, undefined, Config),
+                spectra_type:is_missing_value(TypeInfo, DivNil, nil, Config),
+                spectra:encode(json, Mod, div_undef_map, #{f => undefined}, [pre_encoded]),
+                spectra:encode(json, Mod, div_nil_map, #{f => nil}, [pre_encoded])
+            }
+        )
+    after
+        code:purge(Mod),
+        code:delete(Mod),
+        file:delete(TempFile)
+    end.
+
+static_missing_info_order_divergence_remote_test() ->
+    Mod = no_debug_mid_mod,
+    Code =
+        "-module(no_debug_mid_mod).\n"
+        "-compile([nowarn_unused_type]).\n"
+        "-type foo() :: binary().\n"
+        "-export_type([foo/0]).\n",
+    {ok, Mod, BeamBinary} = compile:forms(spectra_test_compile:parse_module(Code), [
+        binary, return_errors
+    ]),
+    TempFile = spectra_test_compile:temp_beam_path("no_debug_mid_mod"),
+    ok = file:write_file(TempFile, BeamBinary),
+    CallerCode =
+        "-module(no_debug_mid_caller_mod).\n"
+        "-compile([nowarn_unused_type]).\n"
+        "-type alias_nil() :: nil.\n"
+        "-type alias_undef() :: undefined.\n"
+        "-type remote_mid() :: alias_nil() | no_debug_mid_mod:foo() | alias_undef().\n"
+        "-type remote_mid_map() :: #{f := remote_mid()}.\n"
+        "-export_type([remote_mid/0, remote_mid_map/0]).\n",
+    {ok, CallerMod, CallerBeam} = spectra_test_compile:compile_module(CallerCode),
+    CallerFile = spectra_test_compile:temp_beam_path("no_debug_mid_caller_mod"),
+    ok = file:write_file(CallerFile, CallerBeam),
+    try
+        {module, Mod} = code:load_binary(Mod, TempFile, BeamBinary),
+        {module, CallerMod} = code:load_binary(CallerMod, CallerFile, CallerBeam),
+        CallerTypeInfo = spectra_abstract_code:types_in_module(CallerMod),
+        RemoteMid = spectra_type_info:get_type(CallerTypeInfo, remote_mid, 0),
+        ?assertEqual(dynamic, spectra_type:static_missing_info(CallerTypeInfo, RemoteMid)),
+        ?assertError(
+            {module_not_compiled_with_debug_info, Mod, _},
+            spectra:encode(json, CallerMod, remote_mid_map, #{f => undefined}, [pre_encoded])
+        )
+    after
+        code:purge(CallerMod),
+        code:delete(CallerMod),
+        code:purge(Mod),
+        code:delete(Mod),
+        file:delete(CallerFile),
+        file:delete(TempFile)
+    end.
+
+all_missing_variants_encode_decode_test() ->
+    AbsentInput = #{<<"pa">> => <<"ok">>},
+    NullMap = #{bu => nil, bn => undefined, ou => undefined, on => nil, pa => nil},
+    NullRec = #all_missing_rec{bu = nil, bn = undefined, ou = undefined, on = nil, pa = undefined},
+    ?assertMatch(
+        {
+            {ok, #{bu := undefined, bn := nil, ou := undefined, on := nil, pa := ok}},
+            {ok, #all_missing_rec{bu = undefined, bn = nil, ou = undefined, on = nil, pa = ok}},
+            {ok, #{<<"pa">> := <<"nil">>}},
+            {ok, #{<<"pa">> := undefined}},
+            {ok, #{
+                <<"bu">> := null,
+                <<"bn">> := null,
+                <<"ou">> := null,
+                <<"on">> := null,
+                <<"pa">> := <<"nil">>
+            }},
+            {error, [#sp_error{location = [ou]}]},
+            {error, [#sp_error{location = [on]}]}
+        },
+        {
+            spectra:decode(json, ?MODULE, all_missing_map, AbsentInput, [pre_decoded]),
+            spectra:decode(json, ?MODULE, {record, all_missing_rec}, AbsentInput, [pre_decoded]),
+            spectra:encode(json, ?MODULE, all_missing_map, NullMap, [pre_encoded]),
+            spectra:encode(json, ?MODULE, {record, all_missing_rec}, NullRec, [pre_encoded]),
+            spectra:encode(json, ?MODULE, all_missing_map, NullMap, [
+                pre_encoded, {nil_fields, null}
+            ]),
+            spectra:encode(json, ?MODULE, all_missing_map, NullMap#{ou => nil}, [pre_encoded]),
+            spectra:encode(json, ?MODULE, all_missing_map, NullMap#{on => undefined}, [pre_encoded])
+        }
+    ).
+
+typed_map_cached_missing_value_test() ->
+    UndefMap = #{<<"a">> => undefined, <<"b">> => 1, <<"c">> => undefined},
+    BothMap = #{<<"a">> => undefined, <<"b">> => nil, <<"c">> => 2, <<"d">> => undefined},
+    MixedWrongNil = #{<<"a">> => undefined, <<"b">> => nil},
+    AtomMap = #{<<"a">> => undefined, <<"b">> => nil, <<"c">> => undefined, <<"d">> => nil},
+    NonMatchingKeyMap = #{<<"not_an_int">> => undefined},
+    ?assertMatch(
+        {
+            {ok, #{<<"b">> := 1}},
+            {ok, #{<<"a">> := null, <<"b">> := 1, <<"c">> := null}},
+            {ok, #{<<"c">> := 2}},
+            {ok, #{<<"a">> := null, <<"b">> := null, <<"c">> := 2, <<"d">> := null}},
+            {error, [#sp_error{location = [<<"b">>]}]},
+            {ok, #{
+                <<"a">> := undefined,
+                <<"b">> := <<"nil">>,
+                <<"c">> := undefined,
+                <<"d">> := <<"nil">>
+            }},
+            {ok, #{}}
+        },
+        {
+            spectra:encode(json, ?MODULE, typed_undef_map, UndefMap, [pre_encoded]),
+            spectra:encode(json, ?MODULE, typed_undef_map, UndefMap, [
+                pre_encoded, {nil_fields, null}
+            ]),
+            spectra:encode(json, ?MODULE, typed_both_map, BothMap, [pre_encoded]),
+            spectra:encode(json, ?MODULE, typed_both_map, BothMap, [
+                pre_encoded, {nil_fields, null}
+            ]),
+            spectra:encode(json, ?MODULE, typed_undef_map, MixedWrongNil, [pre_encoded]),
+            spectra:encode(json, ?MODULE, typed_atom_map, AtomMap, [pre_encoded]),
+            spectra:encode(json, ?MODULE, typed_non_matching_remote_map, NonMatchingKeyMap, [
+                pre_encoded
+            ])
+        }
+    ).
+
+record_and_map_var_replacement_missing_test() ->
+    ?assertMatch(
+        {
+            {ok, #override_req_rec{f = undefined}},
+            {ok, #{}},
+            {error, [#sp_error{type = missing_data, location = [f]}]},
+            {ok, #{val := undefined, keep := undefined}},
+            {ok, #{}}
+        },
+        {
+            spectra:decode(json, ?MODULE, override_req_to_undef, #{}, [pre_decoded]),
+            spectra:encode(
+                json, ?MODULE, override_req_to_undef, #override_req_rec{f = undefined}, [
+                    pre_encoded
+                ]
+            ),
+            spectra:decode(json, ?MODULE, override_opt_to_int, #{}, [pre_decoded]),
+            spectra:decode(json, ?MODULE, unbound_var_undef_box, #{}, [pre_decoded]),
+            spectra:encode(
+                json, ?MODULE, unbound_var_undef_box, #{val => undefined, keep => undefined}, [
+                    pre_encoded
+                ]
+            )
+        }
     ).

@@ -330,11 +330,15 @@ map_literal_field_to_json({TypeInfo, Data, Config}, Type, {FieldsAcc, ConsumedKe
         kind = Kind,
         name = FieldName,
         binary_name = BinaryFieldName,
-        val_type = FieldType
+        val_type = FieldType,
+        missing = Missing
     } = Type,
     case Data of
         #{FieldName := FieldData} ->
-            case spectra_type:is_missing_value(TypeInfo, FieldType, FieldData, Config) of
+            case
+                (FieldData =:= nil orelse FieldData =:= undefined) andalso
+                    is_missing(Missing, TypeInfo, FieldType, FieldData, Config)
+            of
                 true ->
                     {ok,
                         {
@@ -358,7 +362,7 @@ map_literal_field_to_json({TypeInfo, Data, Config}, Type, {FieldsAcc, ConsumedKe
                 assoc ->
                     {ok, {FieldsAcc, ConsumedKeys}};
                 exact ->
-                    case spectra_type:can_be_missing(TypeInfo, FieldType, Config) of
+                    case can_be_missing(Missing, TypeInfo, FieldType, Config) of
                         {true, _} ->
                             {ok, {
                                 add_missing_field(BinaryFieldName, FieldsAcc, Config),
@@ -380,12 +384,18 @@ map_literal_field_to_json({TypeInfo, Data, Config}, Type, {FieldsAcc, ConsumedKe
     | {error, [spectra:error()]}.
 map_typed_field_to_json(
     {TypeInfo, LiteralBinaryNames, Config},
-    #typed_map_field{kind = assoc, key_type = KeyType, val_type = ValueType},
+    #typed_map_field{kind = assoc, key_type = KeyType, val_type = ValueType, missing = Missing},
     {FieldsAcc, CurrentRemainingDataList}
 ) ->
     case
         map_typed_field_to_json_list(
-            TypeInfo, KeyType, ValueType, LiteralBinaryNames, CurrentRemainingDataList, Config
+            TypeInfo,
+            KeyType,
+            ValueType,
+            Missing,
+            LiteralBinaryNames,
+            CurrentRemainingDataList,
+            Config
         )
     of
         {ok, {NewFields, NextRemainingDataList}} ->
@@ -395,12 +405,19 @@ map_typed_field_to_json(
     end;
 map_typed_field_to_json(
     {TypeInfo, LiteralBinaryNames, Config},
-    #typed_map_field{kind = exact, key_type = KeyType, val_type = ValueType} = Type,
+    #typed_map_field{kind = exact, key_type = KeyType, val_type = ValueType, missing = Missing} =
+        Type,
     {FieldsAcc, CurrentRemainingDataList}
 ) ->
     case
         map_typed_field_to_json_list(
-            TypeInfo, KeyType, ValueType, LiteralBinaryNames, CurrentRemainingDataList, Config
+            TypeInfo,
+            KeyType,
+            ValueType,
+            Missing,
+            LiteralBinaryNames,
+            CurrentRemainingDataList,
+            Config
         )
     of
         {ok, {NewFields, NextRemainingDataList}} ->
@@ -419,13 +436,16 @@ map_typed_field_to_json(
     TypeInfo :: spectra:type_info(),
     KeyType :: spectra:sp_type(),
     ValueType :: spectra:sp_type(),
+    Missing :: spectra_type:missing_info(),
     LiteralBinaryNames :: #{binary() => true},
     DataList :: [{dynamic(), dynamic()}],
     Config :: spectra:sp_config()
 ) ->
     {ok, {[{json:encode_value(), json:encode_value()}], [{dynamic(), dynamic()}]}}
     | {error, [spectra:error()]}.
-map_typed_field_to_json_list(TypeInfo, KeyType, ValueType, LiteralBinaryNames, DataList, Config) ->
+map_typed_field_to_json_list(
+    TypeInfo, KeyType, ValueType, Missing, LiteralBinaryNames, DataList, Config
+) ->
     Fun = fun({Key, Value}, {FieldsAcc, RemainingAcc}) ->
         case to_json_map_key(TypeInfo, KeyType, Key, Config) of
             {ok, KeyJson} ->
@@ -437,7 +457,10 @@ map_typed_field_to_json_list(TypeInfo, KeyType, ValueType, LiteralBinaryNames, D
                             })
                         ]};
                     false ->
-                        case spectra_type:is_missing_value(TypeInfo, ValueType, Value, Config) of
+                        case
+                            (Value =:= nil orelse Value =:= undefined) andalso
+                                is_missing(Missing, TypeInfo, ValueType, Value, Config)
+                        of
                             true ->
                                 {ok, {add_missing_field(KeyJson, FieldsAcc, Config), RemainingAcc}};
                             false ->
@@ -576,12 +599,20 @@ record_to_json(_TypeInfo, #sp_rec{meta = Meta} = RecordType, Record, TypeArgs, _
 do_record_to_json(TypeInfo, RecFieldTypesWithData, Config) ->
     Fun = fun(
         {
-            #sp_rec_field{name = FieldName, binary_name = BinaryFieldName, type = FieldType},
+            #sp_rec_field{
+                name = FieldName,
+                binary_name = BinaryFieldName,
+                type = FieldType,
+                missing = Missing
+            },
             RecordFieldData
         },
         FieldsAcc
     ) ->
-        case spectra_type:is_missing_value(TypeInfo, FieldType, RecordFieldData, Config) of
+        case
+            (RecordFieldData =:= nil orelse RecordFieldData =:= undefined) andalso
+                is_missing(Missing, TypeInfo, FieldType, RecordFieldData, Config)
+        of
             true ->
                 {ok, add_missing_field(BinaryFieldName, FieldsAcc, Config)};
             false ->
@@ -603,6 +634,35 @@ do_record_to_json(TypeInfo, RecFieldTypesWithData, Config) ->
         {error, _} = Err ->
             Err
     end.
+
+-spec can_be_missing(
+    spectra_type:missing_info(),
+    spectra:type_info(),
+    spectra:sp_type(),
+    spectra:sp_config()
+) -> {true, spectra:missing_value()} | false.
+can_be_missing([], _TypeInfo, _Type, _Config) ->
+    false;
+can_be_missing([MissingValue | _], _TypeInfo, _Type, _Config) ->
+    {true, MissingValue};
+can_be_missing(dynamic, TypeInfo, Type, Config) ->
+    spectra_type:can_be_missing(TypeInfo, Type, Config).
+
+-spec is_missing(
+    spectra_type:missing_info(),
+    spectra:type_info(),
+    spectra:sp_type(),
+    spectra:missing_value(),
+    spectra:sp_config()
+) -> boolean().
+is_missing([], _TypeInfo, _Type, _Value, _Config) ->
+    false;
+is_missing([Value | _], _TypeInfo, _Type, Value, _Config) ->
+    true;
+is_missing([_Other | Rest], TypeInfo, Type, Value, Config) ->
+    is_missing(Rest, TypeInfo, Type, Value, Config);
+is_missing(dynamic, TypeInfo, Type, Value, Config) ->
+    spectra_type:is_missing_value(TypeInfo, Type, Value, Config).
 
 -spec add_missing_field(Key, [{Key, json:encode_value()}], spectra:sp_config()) ->
     [{Key, json:encode_value()}].
@@ -1429,7 +1489,8 @@ map_literal_field_from_json(
         kind = Kind,
         name = FieldName,
         binary_name = BinaryName,
-        val_type = FieldType
+        val_type = FieldType,
+        missing = Missing
     } =
         Type,
     {FieldsAcc, ConsumedKeys}
@@ -1447,7 +1508,7 @@ map_literal_field_from_json(
                 assoc ->
                     {ok, {FieldsAcc, ConsumedKeys}};
                 exact ->
-                    case spectra_type:can_be_missing(TypeInfo, FieldType, Config) of
+                    case can_be_missing(Missing, TypeInfo, FieldType, Config) of
                         {true, MissingValue} when Defaults =:= undefined ->
                             {ok, {[{FieldName, MissingValue} | FieldsAcc], ConsumedKeys}};
                         {true, _} ->
@@ -1638,7 +1699,9 @@ do_record_from_json(
 ->
     Only = maps:get(only, Meta, all),
     Fun = fun(
-        #sp_rec_field{name = FieldName, binary_name = BinaryName, type = FieldType} = Type,
+        #sp_rec_field{
+            name = FieldName, binary_name = BinaryName, type = FieldType, missing = Missing
+        } = Type,
         {FieldsAcc, ConsumedFields}
     ) ->
         IsIncluded = Only =:= all orelse lists:member(FieldName, Only),
@@ -1660,7 +1723,7 @@ do_record_from_json(
                                 {error, Errs2}
                         end;
                     #{} ->
-                        case spectra_type:can_be_missing(TypeInfo, FieldType, Config) of
+                        case can_be_missing(Missing, TypeInfo, FieldType, Config) of
                             {true, MissingValue} ->
                                 {ok, {[MissingValue | FieldsAcc], ConsumedFields}};
                             false ->

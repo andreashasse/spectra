@@ -15,7 +15,9 @@
     name :: atom(),
     binary_name :: binary(),
     type :: spectra:sp_type(),
-    default = undefined :: undefined | {value, term()}
+    default = undefined :: undefined | {value, term()},
+    %% Reset to `dynamic` when replacing `type`; stale values silently produce wrong JSON.
+    missing = dynamic :: spectra_type:missing_info()
 }).
 -record(sp_rec, {
     name :: atom(),
@@ -95,12 +97,16 @@
     kind :: assoc | exact,
     name :: atom() | integer(),
     binary_name :: binary(),
-    val_type :: spectra:sp_type()
+    val_type :: spectra:sp_type(),
+    %% Reset to `dynamic` when replacing `val_type`; stale values silently produce wrong JSON.
+    missing = dynamic :: spectra_type:missing_info()
 }).
 -record(typed_map_field, {
     kind :: assoc | exact,
     key_type :: spectra:sp_type(),
-    val_type :: spectra:sp_type()
+    val_type :: spectra:sp_type(),
+    %% Reset to `dynamic` when replacing `val_type`; stale values silently produce wrong JSON.
+    missing = dynamic :: spectra_type:missing_info()
 }).
 %% Runtime configuration snapshot — read once at the spectra.erl entry point and
 %% threaded through all format modules to avoid repeated application:get_env calls.

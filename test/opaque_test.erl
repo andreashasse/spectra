@@ -61,10 +61,16 @@ simple_test() ->
             fields =
                 [
                     #sp_rec_field{
-                        name = id, binary_name = <<"id">>, type = #sp_simple_type{type = integer}
+                        name = id,
+                        binary_name = <<"id">>,
+                        type = #sp_simple_type{type = integer},
+                        missing = []
                     },
                     #sp_rec_field{
-                        name = data, binary_name = <<"data">>, type = #sp_simple_type{type = term}
+                        name = data,
+                        binary_name = <<"data">>,
+                        type = #sp_simple_type{type = term},
+                        missing = []
                     }
                 ],
             arity = 3,

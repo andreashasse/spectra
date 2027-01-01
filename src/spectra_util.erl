@@ -179,7 +179,7 @@ record_replace_vars(RecordInfo, TypeArgs) ->
             lists:map(
                 fun
                     (#sp_rec_field{name = Name} = Field) when Name =:= FieldName ->
-                        Field#sp_rec_field{type = Type};
+                        Field#sp_rec_field{type = Type, missing = dynamic};
                     (Field) ->
                         Field
                 end,

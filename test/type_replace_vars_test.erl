@@ -1,6 +1,7 @@
 -module(type_replace_vars_test).
 
 -include_lib("eunit/include/eunit.hrl").
+-include("../include/spectra_internal.hrl").
 
 -compile([nowarn_unused_type, nowarn_unused_record]).
 
@@ -533,14 +534,31 @@ non_json_sp_types_substitution_test() ->
             Expected = spectra_type_info:get_type(TypeInfo, ExpectedName, 0),
             Actual = spectra_util:apply_args(TypeInfo, ParamType, Args),
             ?assertEqual(
-                {ParamName, spectra_type:set_meta(Expected, #{})},
-                {ParamName, spectra_type:set_meta(Actual, #{})}
+                {ParamName, normalize_missing(spectra_type:set_meta(Expected, #{}))},
+                {ParamName, normalize_missing(spectra_type:set_meta(Actual, #{}))}
             )
         end,
         Cases
     ),
     RecType = spectra_type_info:get_record(TypeInfo, rec),
     ?assertEqual(RecType, spectra_util:type_replace_vars(TypeInfo, RecType, #{})).
+
+normalize_missing(#sp_tuple{fields = Fields} = T) when is_list(Fields) ->
+    T#sp_tuple{fields = [normalize_missing(F) || F <- Fields]};
+normalize_missing(#sp_map{fields = Fields} = M) ->
+    M#sp_map{
+        fields = [
+            case F of
+                #literal_map_field{val_type = VT} ->
+                    F#literal_map_field{val_type = normalize_missing(VT), missing = dynamic};
+                Other ->
+                    Other
+            end
+         || F <- Fields
+        ]
+    };
+normalize_missing(Other) ->
+    Other.
 
 meta_preserved_on_doc_box_test() ->
     ?assertMatch(

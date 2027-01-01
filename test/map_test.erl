@@ -161,7 +161,8 @@ mandatory_type_map_bad_test() ->
                 #typed_map_field{
                     kind = exact,
                     key_type = #sp_simple_type{type = atom},
-                    val_type = #sp_simple_type{type = atom}
+                    val_type = #sp_simple_type{type = atom},
+                    missing = []
                 },
                 #{}
             )

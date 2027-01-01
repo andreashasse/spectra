@@ -14,14 +14,16 @@
     apply_ref_meta/2,
     apply_ref_args/5,
     attach_type_doc/2,
-    validate_discriminator_config/1
+    validate_discriminator_config/1,
+    precompute_missing_info/1
 ]).
 -ignore_xref([
     types_in_module_path/1,
     apply_only/2,
     apply_field_aliases/2,
     apply_ref_meta/2,
-    attach_type_doc/2
+    attach_type_doc/2,
+    precompute_missing_info/1
 ]).
 
 -define(TYPE_INFO_FUNCTION, '__spectra_type_info__').
@@ -701,7 +703,53 @@ apply_type_parameters(Type, #{}) ->
     Type.
 
 build_type_info(Module, IsBehaviour, NamedTypes) ->
-    lists:foldl(fun build_type_info_fold/2, spectra_type_info:new(Module, IsBehaviour), NamedTypes).
+    TypeInfo = lists:foldl(
+        fun build_type_info_fold/2, spectra_type_info:new(Module, IsBehaviour), NamedTypes
+    ),
+    precompute_missing_info(TypeInfo).
+
+-doc """
+Precomputes static missing-value metadata for every field in `TypeInfo`.
+
+External libraries that build their own `type_info()` (such as Spectral) can
+call this after populating types and records to enable fast missing-value checks
+during JSON encode/decode. Fields left at the default `dynamic` remain correct
+and fall back to runtime traversal.
+""".
+-spec precompute_missing_info(spectra:type_info()) -> spectra:type_info().
+precompute_missing_info(TypeInfo) ->
+    WithTypes = spectra_type_info:map_types(
+        fun(T) -> populate_missing(TypeInfo, T) end, TypeInfo
+    ),
+    spectra_type_info:map_records(
+        fun(R) -> #sp_rec{} = populate_missing(TypeInfo, R) end, WithTypes
+    ).
+
+-spec populate_missing(spectra:type_info(), spectra:sp_type()) -> spectra:sp_type().
+%% Leave type arguments inside refs as `dynamic`: they may be bound in another module's context.
+populate_missing(_TypeInfo, #sp_remote_type{} = Ref) ->
+    Ref;
+populate_missing(_TypeInfo, #sp_user_type_ref{} = Ref) ->
+    Ref;
+populate_missing(TypeInfo, Type) ->
+    case map_subtypes(fun(T) -> populate_missing(TypeInfo, T) end, Type) of
+        #sp_map{fields = Fields} = Map ->
+            Map#sp_map{fields = [set_map_field_missing(TypeInfo, F) || F <- Fields]};
+        #sp_rec{fields = Fields} = Rec ->
+            Rec#sp_rec{fields = [set_rec_field_missing(TypeInfo, F) || F <- Fields]};
+        Other ->
+            Other
+    end.
+
+-spec set_map_field_missing(spectra:type_info(), spectra:map_field()) -> spectra:map_field().
+set_map_field_missing(TypeInfo, #literal_map_field{val_type = VT} = F) ->
+    F#literal_map_field{missing = spectra_type:static_missing_info(TypeInfo, VT)};
+set_map_field_missing(TypeInfo, #typed_map_field{val_type = VT} = F) ->
+    F#typed_map_field{missing = spectra_type:static_missing_info(TypeInfo, VT)}.
+
+-spec set_rec_field_missing(spectra:type_info(), #sp_rec_field{}) -> #sp_rec_field{}.
+set_rec_field_missing(TypeInfo, #sp_rec_field{type = T} = F) ->
+    F#sp_rec_field{missing = spectra_type:static_missing_info(TypeInfo, T)}.
 
 build_type_info_fold({{type, Name, Arity}, Type}, TypeInfo) ->
     TaggedType = spectra_type:update_meta(Type, #{name => {type, Name, Arity}}),
