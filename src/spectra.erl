@@ -1,5 +1,18 @@
 -module(spectra).
 
+-moduledoc """
+Public API for type-safe encoding, decoding, and JSON Schema generation.
+
+Encodes and decodes Erlang terms against Erlang types and records extracted
+from BEAM `debug_info` (or injected by `spectra_transform`), and generates
+JSON Schema (draft 2020-12) documents for those types.
+
+Supported formats are `json`, `binary_string`, and `string` for
+`encode/4,5` and `decode/4,5`, and `json_schema` for `schema/3,4`.
+See `spectra_openapi` for OpenAPI 3.1 document generation and `spectra_codec`
+for extending spectra with custom codecs.
+""".
+
 -export([
     decode/4, decode/5, encode/4, encode/5, schema/3, schema/4, get_config/0, format_error/2
 ]).
@@ -62,7 +75,13 @@
     doc => function_doc()
 }.
 
-%% FIXME: Add doc here.
+-doc """
+Internal representation of an Erlang type extracted by `spectra_abstract_code`.
+
+Each record variant corresponds to a built-in, compound, literal, record,
+variable, or reference type node carried through encoding, decoding, and
+schema generation.
+""".
 %% iolist and iodata are aliases, but are so complex, so it is easier to handle them as separate types
 -type sp_type() ::
     #sp_simple_type{}
@@ -182,11 +201,11 @@ as boot-time configuration, because changing it at runtime replaces
 -type binary_string_decode_opts() :: map().
 -type binary_string_encode_opts() :: map().
 -doc """
-Return type for codec `encode/4` callbacks. See `spectra_codec`.
+Return type for codec `encode/6` callbacks. See `spectra_codec`.
 """.
 -type codec_encode_result() :: {ok, dynamic()} | {error, [error()]} | continue.
 -doc """
-Return type for codec `decode/4` callbacks. See `spectra_codec`.
+Return type for codec `decode/6` callbacks. See `spectra_codec`.
 """.
 -type codec_decode_result() :: {ok, dynamic()} | {error, [error()]} | continue.
 %% Internal type definitions moved from spectra_internal.hrl

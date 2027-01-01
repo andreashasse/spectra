@@ -243,7 +243,7 @@ Endpoint map with method and path set
     equiv => endpoint(Method, Path, #{}),
     params =>
         #{
-            "Method" => "HTTP method (get, post, put, delete, patch, head, options)",
+            "Method" => "HTTP method (get, post, put, delete, patch, head, options, trace)",
             "Path" => "URL path for the endpoint (e.g., \"/users/{id}\")"
         }
 }.
@@ -275,7 +275,7 @@ Endpoint map with method, path, and documentation set
     params =>
         #{
             ~"Doc" => ~"Documentation map with summary, description, operationId, tags, etc.",
-            ~"Method" => ~"HTTP method (get, post, put, delete, patch, head, options)",
+            ~"Method" => ~"HTTP method (get, post, put, delete, patch, head, options, trace)",
             ~"Path" => ~"URL path for the endpoint (e.g., \"/users/{id}\")"
         }
 }.
@@ -541,10 +541,10 @@ This function sets the request body schema for the endpoint.
 Typically used with POST, PUT, and PATCH endpoints. The content type defaults
 to `application/json`. Use `with_request_body/4` to override it.
 
-The `description` and `deprecated` fields in the generated OpenAPI
-`requestBody` object are sourced automatically from the `-spectra()`
-attribute on the schema type — there is no parameter for overriding them
-on this call.
+The `description` field in the generated OpenAPI `requestBody` object is
+sourced automatically from the `-spectra()` attribute on the schema type —
+there is no parameter for overriding it on this call. (OpenAPI Request Body
+Objects do not have a `deprecated` field.)
 
 ### Example
 
@@ -589,9 +589,9 @@ Like `with_request_body/3` but overrides the default content type
 (`application/json`). `ContentType` must be a binary such as
 `<<"application/xml">>`.
 
-The `description` and `deprecated` fields in the generated OpenAPI
-`requestBody` object are sourced automatically from the `-spectra()`
-attribute on the schema type.
+The `description` field in the generated OpenAPI `requestBody` object is
+sourced automatically from the `-spectra()` attribute on the schema type.
+(OpenAPI Request Body Objects do not have a `deprecated` field.)
 
 ### Example
 
@@ -721,8 +721,8 @@ raise_badarg(Cause) ->
     erlang:error(badarg, none, [{error_info, #{module => ?MODULE, cause => Cause}}]).
 
 -doc """
-Formats the `badarg` errors raised by with_nil_fields/2 and to_openapi/4.
-Called by `erl_error` and by Elixir to build the error message.
+Formats the `badarg` errors raised by `with_nil_fields/2`, `endpoints_to_openapi/2,3`,
+and `to_openapi/4`. Called by `erl_error` and by Elixir to build the error message.
 """.
 -spec format_error(Reason :: term(), StackTrace :: erlang:stacktrace()) ->
     #{pos_integer() | general => unicode:chardata()}.
@@ -792,7 +792,9 @@ check_parameter_location(_Endpoint, _ParameterSpec) ->
 Generates a complete OpenAPI 3.1 specification from a list of endpoints.
 
 This function takes a list of endpoint specifications and generates a complete OpenAPI document
-with paths, operations, and component schemas.
+with paths, operations, and component schemas. Raises `badarg` if two body
+types map to the same component name with different schemas, if two endpoints
+share `{Path, Method}`, or if a discriminated union definition is invalid.
 
 ### Returns
 {ok, OpenAPISpec} containing the complete OpenAPI 3.1 document, or {error, Errors} if generation fails
@@ -828,7 +830,10 @@ Generates a complete OpenAPI 3.1 specification from endpoints and webhooks.
 
 Webhooks are emitted under the top-level `webhooks` key, keyed by the event name
 given to webhook/2-3. Their schemas share `components/schemas` with the
-endpoints, so a type used by both is emitted once.
+endpoints, so a type used by both is emitted once. Raises `badarg` if two body
+types map to the same component name with different schemas, if two endpoints
+share `{Path, Method}` or two webhooks share `{Name, Method}`, or if a
+discriminated union definition or `with_nil_fields/2` configuration is invalid.
 
 A global `security` requirement in the metadata is emitted at the top level and
 therefore applies to webhook operations too, per OpenAPI - even though its

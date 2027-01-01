@@ -2,7 +2,7 @@
 
 -include("../include/spectra_internal.hrl").
 
--doc """
+-moduledoc """
 Behaviour for custom codecs that extend spectra's encoding, decoding, and
 schema generation for specific types and formats.
 

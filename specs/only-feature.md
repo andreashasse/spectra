@@ -1,5 +1,7 @@
 # Feature: Field Filtering with `only`
 
+> **Historical design note:** This document records the initial design proposal and is no longer kept in sync with the implementation (for example, `only` now also works on `-record(...)` and at alias sites via `spectra_abstract_code:apply_ref_meta/2`, and `attach_doc/2` is now `attach_type_doc/2`). See [README.md](../README.md) for current behavior.
+
 ## Background
 
 Spectra encodes and decodes all fields declared in a map type by default. Sometimes you need to control which fields are exposed externally — for example, to avoid serialising sensitive fields like `password_hash`, or to produce a slimmer JSON representation without changing the internal type.

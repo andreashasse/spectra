@@ -1,5 +1,7 @@
 # Feature: Type Parameters for Codec Types
 
+> **Historical design note:** This document records the pre-0.12.0 design (`encode/4`, `decode/4`, `schema/3` with `Params` as the 4th argument, and `make build-test`). Current `spectra_codec` callbacks are `encode/6`, `decode/6`, and `schema/5` without a `Params` argument, and `type_parameters` is read via `spectra_type:parameters/1` when `TargetType` is the resolved type definition. See [README.md](../README.md) and `src/spectra_codec.erl` for current behavior.
+
 ## Background
 
 Spectra supports "codec types" — Erlang types backed by a module implementing the
