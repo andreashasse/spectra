@@ -115,7 +115,7 @@ spectra:decode(binary_string, ?MODULE, page, <<"5">>).
 %% => {ok, 5}
 ```
 
-They also enforce `type_parameters` string constraints (`min_length`, `max_length`, `pattern`) and raise `{type_not_supported, Type}` for composite types (maps, records, lists, tuples, functions, improper lists).
+They also enforce `type_parameters` string constraints (`min_length`, `max_length`, `pattern`).
 
 ### Schema API
 
@@ -184,7 +184,7 @@ schema(_Format, _CallerTypeInfo, _TargetTypeRef, _TargetType, _Config) ->
 
 For types your codec owns, return `{error, [sp_error:type_mismatch(TypeRef, Data)]}` when the data does not match — this allows spectra to correctly handle union types like `point() | undefined` by trying the next alternative instead of crashing on structural encoding of an opaque type.
 
-The `schema/5` callback is optional — you do not need to export it if you only support formats that don't have a schema. However, generating a JSON Schema (including literal-union enum checks) for a type whose codec omits `schema/5` raises `{schema_not_implemented, Codec, TypeRef}`, and a codec without `schema/5` cannot be used in a module with discriminated union members.
+The `schema/5` callback is optional — you do not need to export it if you only support formats that don't have a schema. However, generating a JSON Schema (including literal-union enum checks) for a type whose codec omits `schema/5` raises `{schema_not_implemented, Codec, TypeRef}`.
 
 ### Types in the Same Module (No Configuration)
 
@@ -211,9 +211,7 @@ Alternatively, if the other module itself implements `-behaviour(spectra_codec)`
 
 ### The `TargetType` Argument
 
-The `TargetType` argument (4th position) is the type node from the traversal at the point where the codec was invoked. For generic types (`#sp_user_type_ref{}` / `#sp_remote_type{}`), this node carries the **concrete type-variable bindings**. Call `spectra_type:type_args/1` to extract them. For a field typed as `dict:dict(binary(), integer())` the codec receives the remote-type node and can extract `[BinaryType, IntegerType]` to recursively encode/decode keys and values.
-
-Values supplied via `-spectra(#{type_parameters => ...})` are **not** propagated onto reference nodes (`#sp_user_type_ref{}` / `#sp_remote_type{}`), so `spectra_type:parameters(TargetType)` returns `undefined` during mid-traversal dispatch. It only returns the configured value when `TargetType` is the resolved type definition (when invoked directly from `spectra:encode/decode/schema`). Conversely, `spectra_type:type_args/1` returns `[]` on those direct top-level calls.
+The `TargetType` argument (4th position) is the type node from the traversal at the point where the codec was invoked. For generic types (`#sp_user_type_ref{}` / `#sp_remote_type{}`), call `spectra_type:type_args/1` to extract the concrete type-variable bindings (on direct top-level calls it returns `[]`). For how `spectra_type:parameters/1` behaves on reference nodes, see [`spectra_codec`](src/spectra_codec.erl).
 
 See [`spectra_dict_codec`](src/spectra_dict_codec.erl) for a complete example of a codec that uses `spectra_type:type_args/1` to handle a parameterised type.
 
@@ -261,7 +259,7 @@ Encodes `calendar:datetime()` and `calendar:date()` as ISO 8601 strings. Registe
 | `calendar:datetime()` | `"2024-01-15T10:30:00Z"` | `date-time` |
 | `calendar:date()` | `"2024-01-15"` | `date` |
 
-`calendar:datetime()` has no timezone — values are treated as UTC. Encoding validates dates, times, and `0..9999` year bounds and always appends `Z`; decoding requires ASCII digits (rejecting leading `+`/`-` signs) and `Z`, rejecting other offsets. If you need full timezone support, use a dedicated datetime library and implement a custom `spectra_codec` for it.
+`calendar:datetime()` has no timezone — values are treated as UTC. Encoding always appends `Z`; decoding requires `Z` and rejects other offsets. If you need full timezone support, use a dedicated datetime library and implement a custom `spectra_codec` for it.
 
 ```erlang
 -type event() :: #{title => binary(), at => calendar:datetime()}.
@@ -273,7 +271,7 @@ Encodes `calendar:datetime()` and `calendar:date()` as ISO 8601 strings. Registe
 
 ## Type Parameters
 
-The `-spectra()` attribute accepts a `type_parameters` key that serves two purposes: it is stored in the type's metadata (readable via `spectra_type:parameters/1` when a codec receives the resolved type definition), and for built-in string/binary types it enables structural constraints — no custom codec required.
+The `-spectra()` attribute accepts a `type_parameters` key that serves two purposes: it is stored in the type's metadata for codecs (see [`spectra_codec`](src/spectra_codec.erl)), and for built-in string/binary types it enables structural constraints — no custom codec required.
 
 ### String and Binary Constraints
 
@@ -329,7 +327,7 @@ Unknown keys in the `type_parameters` map crash with `{invalid_string_constraint
 
 ### Codec Configuration
 
-The `type_parameters` value is stored in the type definition's metadata and can be read via `spectra_type:parameters(TargetType)` inside `encode/6`, `decode/6`, and `schema/5` when `TargetType` is the resolved type definition (i.e. when invoked directly from `spectra:encode/decode/schema`). This lets you reuse a single codec across multiple types that differ only by configuration.
+Read `type_parameters` with `spectra_type:parameters/1` inside `encode/6`, `decode/6`, and `schema/5` to reuse a single codec across multiple types that differ only by configuration.
 
 For example, a prefixed-ID codec where each type carries its own expected prefix:
 
@@ -339,6 +337,7 @@ For example, a prefixed-ID codec where each type carries its own expected prefix
 
 -export([encode/6, decode/6, schema/5]).
 
+%% Spectra calls this codec only for types defined in this module.
 %% The Erlang value is the raw ID (without prefix); the wire format includes the prefix.
 
 -spectra(#{type_parameters => <<"user:">>}).
@@ -349,47 +348,33 @@ For example, a prefixed-ID codec where each type carries its own expected prefix
 
 -export_type([user_id/0, org_id/0]).
 
-%% Strips the prefix on decode, re-attaches it on encode.
-decode(json, _CallerTypeInfo, TypeRef, TargetType, Data, Config) when
-    (TypeRef =:= {type, user_id, 0} orelse TypeRef =:= {type, org_id, 0}), is_binary(Data)
-->
-    Prefix = get_prefix(TypeRef, TargetType, Config),
+decode(json, _CallerTypeInfo, TypeRef, TargetType, Data, Config) when is_binary(Data) ->
+    Prefix = prefix(TypeRef, TargetType, Config),
     PrefixLen = byte_size(Prefix),
     case Data of
         <<Prefix:PrefixLen/binary, Rest/binary>> -> {ok, Rest};
         _ -> {error, [sp_error:type_mismatch(TypeRef, Data)]}
     end;
-decode(json, _CallerTypeInfo, TypeRef, _TargetType, Data, _Config) when
-    TypeRef =:= {type, user_id, 0} orelse TypeRef =:= {type, org_id, 0}
-->
+decode(json, _CallerTypeInfo, TypeRef, _TargetType, Data, _Config) ->
     {error, [sp_error:type_mismatch(TypeRef, Data)]};
 decode(_Format, _CallerTypeInfo, _TypeRef, _TargetType, _Data, _Config) ->
     continue.
 
-encode(json, _CallerTypeInfo, TypeRef, TargetType, Data, Config) when
-    (TypeRef =:= {type, user_id, 0} orelse TypeRef =:= {type, org_id, 0}), is_binary(Data)
-->
-    Prefix = get_prefix(TypeRef, TargetType, Config),
+encode(json, _CallerTypeInfo, TypeRef, TargetType, Data, Config) when is_binary(Data) ->
+    Prefix = prefix(TypeRef, TargetType, Config),
     {ok, <<Prefix/binary, Data/binary>>};
-encode(json, _CallerTypeInfo, TypeRef, _TargetType, Data, _Config) when
-    TypeRef =:= {type, user_id, 0} orelse TypeRef =:= {type, org_id, 0}
-->
+encode(json, _CallerTypeInfo, TypeRef, _TargetType, Data, _Config) ->
     {error, [sp_error:type_mismatch(TypeRef, Data)]};
 encode(_Format, _CallerTypeInfo, _TypeRef, _TargetType, _Data, _Config) ->
     continue.
 
-schema(json_schema, _CallerTypeInfo, TypeRef, TargetType, Config) when
-    TypeRef =:= {type, user_id, 0} orelse TypeRef =:= {type, org_id, 0}
-->
-    Prefix = get_prefix(TypeRef, TargetType, Config),
+schema(json_schema, _CallerTypeInfo, TypeRef, TargetType, Config) ->
+    Prefix = prefix(TypeRef, TargetType, Config),
     #{type => <<"string">>, pattern => <<"^", Prefix/binary>>};
 schema(_Format, _CallerTypeInfo, _TypeRef, _TargetType, _Config) ->
     continue.
 
-%% Reads type_parameters from TargetType on top-level calls; mid-traversal,
-%% TargetType is a reference node without type_parameters, so look up the
-%% defining module's type definition instead.
-get_prefix({type, Name, Arity}, TargetType, Config) ->
+prefix({type, Name, Arity}, TargetType, Config) ->
     case spectra_type:parameters(TargetType) of
         Prefix when is_binary(Prefix) ->
             Prefix;
@@ -414,9 +399,7 @@ spectra:schema(json_schema, prefixed_id_codec, org_id, [pre_encoded]).
 %%      type => <<"string">>, pattern => <<"^org:">>}
 ```
 
-When `type_parameters` is not set on a type, `spectra_type:parameters(TargetType)` returns `undefined`.
-
-Parameters belong to the **type definition**, not the usage site. Because `type_parameters` is **not** propagated onto reference nodes (`#sp_user_type_ref{}` / `#sp_remote_type{}`), `spectra_type:parameters(TargetType)` returns `undefined` during mid-traversal dispatch (when the type appears inside a map, record, list, or union); it is only reliable when `TargetType` is the resolved type definition (top-level `spectra:encode/decode/schema` calls). See `spectra_codec` for details.
+See [`spectra_codec`](src/spectra_codec.erl) for how `spectra_type:parameters/1` behaves on annotated aliases and plain references.
 
 ## Documentation and Examples in Schemas
 
@@ -431,7 +414,7 @@ The `-spectra()` attribute annotates types, records, and function specs with met
 | `deprecated` | `boolean()` | Marks the type as deprecated |
 | `examples` | `[term()]` | Example values (use tuple syntax for records) |
 | `examples_function` | `{module(), atom(), [term()]}` | MFA returning example values — avoids tuple syntax for records |
-| `type_parameters` | `term()` | Stored in type metadata (readable via `spectra_type:parameters/1` on resolved type definitions); also enables string/binary constraints (see [Type Parameters](#type-parameters)) |
+| `type_parameters` | `term()` | Stored in type metadata (readable via `spectra_type:parameters/1`); also enables string/binary constraints (see [Type Parameters](#type-parameters)) |
 | `field_aliases` | `#{atom() \| integer() => binary()}` | Map Erlang field names to different JSON key names (see [Field Aliases with `field_aliases`](#field-aliases-with-field_aliases)) |
 | `field_case` | `none \| camel` | Convert atom field names from snake_case to camelCase (see [Field Naming Policy with `field_case`](#field-naming-policy-with-field_case)) |
 | `only` | `[atom()]` | Restrict encoding, decoding, and schema to the listed field names (see [Field Filtering with `only`](#field-filtering-with-only)) |
@@ -706,8 +689,6 @@ The `Options` list has type `spectra_openapi:openapi_option()` (`pre_encoded | {
 | `[]` or `[{pre_encoded, false}]` (default) | `{ok, iodata()}` — an encoded JSON binary |
 | `[pre_encoded]` or `[{pre_encoded, true}]` | `{ok, json:encode_value()}` — a decoded map |
 
-`endpoints_to_openapi/2,3` and `to_openapi/4` raise `badarg` if two body types map to the same component name with different schemas, if two endpoints share `{Path, Method}` or two webhooks share `{Name, Method}`, or if a discriminated union definition or `with_nil_fields/2` configuration is invalid.
-
 ```erlang
 %% Default: get encoded JSON iodata, e.g. to write to a file or HTTP response
 {ok, Json} = spectra_openapi:endpoints_to_openapi(Meta, Endpoints),
@@ -741,7 +722,7 @@ The `ParameterSpec` map in `with_parameter/3` supports the following fields:
 - `required` — whether the parameter is required (boolean, required)
 - `schema` — type reference or direct type (`atom() | spectra:sp_type_or_ref()`, required)
 
-For `with_request_body`, `description` is sourced automatically from the `-spectra()` annotation on the schema type (OpenAPI Request Body objects have no `deprecated` field). For `with_parameter` and `response_with_header`, both `description` and `deprecated` are sourced automatically from the `-spectra()` annotation. There is no parameter for overriding them at the call site — annotate the type instead:
+For `with_request_body`, `description` is sourced automatically from the `-spectra()` annotation on the schema type. For `with_parameter` and `response_with_header`, both `description` and `deprecated` are sourced automatically from the `-spectra()` annotation. There is no parameter for overriding them at the call site — annotate the type instead:
 
 ```erlang
 -spectra(#{description => <<"User to create">>}).
@@ -958,15 +939,17 @@ The behavior depends on whether fields are mandatory (`:=`) or optional (`=>`):
 
 **Note on record and struct fields**: Erlang record fields and Elixir struct fields behave the same as mandatory map fields (`:=`). When a field is missing from JSON, it will be filled with `undefined` or `nil` if the field type includes that literal. For example, a record field `email :: binary() | undefined` will decode `{}` to a record with `email = undefined`.
 
-**Note**: If a union type includes both `undefined` and `nil` (e.g., `integer() | undefined | nil`), direct missing literals in the union are checked before expanding aliases, and otherwise the last one encountered wins. For predictable behavior, include only one missing value literal in your type definitions. The `nil` atom is primarily for Elixir interoperability.
+**Note**: Use only one of `undefined` and `nil` in a union. With both, an absent field and an explicit `null` can decode to different values.
 
 ### Literal Values
 
-Types written with literal `true` or `false` (such as `true`, `true | false`, or `true | binary()`) encode as JSON booleans (`true` / `false`) and reject quoted JSON strings (`"true"`, `"false"`) in value position on decode. In standalone JSON Schemas, single `true` / `false` literals emit `{"enum": [true]}` / `{"enum": [false]}` (while `true | false` emits `{"type": "boolean", "enum": [true, false]}`). Integer literals, `nil`, `undefined`, and `[]` likewise reject quoted JSON strings in value position. Typed atom/boolean literal map keys (such as `#{true | false => binary()}` or `#{nil | active => binary()}`) continue to match their JSON string key forms and emit string `enum` values under `propertyNames`; integer literal keys in typed maps decode from their string key forms, but are rejected by JSON Schema generation with `{type_not_supported, Field}`.
+- Literal `true` and `false` encode as JSON booleans (`true` / `false`) and reject quoted strings (`"true"`, `"false"`) in value position on decode. Integer literals, `nil`, `undefined`, and `[]` likewise reject quoted strings in value position.
+- In standalone JSON Schemas, single `true` / `false` literals emit `{"enum": [true]}` / `{"enum": [false]}`, while `true | false` emits `{"type": "boolean", "enum": [true, false]}`.
+- Typed atom/boolean literal map keys (such as `#{true | false => binary()}` or `#{nil | active => binary()}`) match their JSON string key forms and emit string `enum` values under `propertyNames`. Integer literal keys in typed maps decode from their string key forms, but raise `{type_not_supported, Field}` in JSON Schema generation.
 
 ### Recursive Types
 
-JSON Schema and OpenAPI 3.1 generation support recursive and mutually recursive types (including records, maps, unions, local/remote aliases, parameterized recursive types, and recursion through custom codecs such as `spectra_dict_codec`). Recursive definitions are hoisted into `$defs` (standalone JSON Schema) or `components/schemas` (OpenAPI 3.1) and referenced with `$ref`; non-recursive schemas stay unchanged. Non-regular growing-argument recursion (such as `grow(T) :: #{v := T, n => grow([T])}`) and completely uninhabited cycles raise `{type_not_supported, Type}`.
+Recursive types work in JSON Schema and OpenAPI. They are placed in `$defs` or `components/schemas` and referenced with `$ref`. Two forms raise `{type_not_supported, Type}`: types whose arguments grow on each step (`grow(T) :: #{n => grow([T])}`), and aliases that only point to each other (`a() :: b()`, `b() :: a()`).
 
 ### Maps with Typed and Literal Fields
 

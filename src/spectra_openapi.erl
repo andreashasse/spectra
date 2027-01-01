@@ -543,8 +543,7 @@ to `application/json`. Use `with_request_body/4` to override it.
 
 The `description` field in the generated OpenAPI `requestBody` object is
 sourced automatically from the `-spectra()` attribute on the schema type —
-there is no parameter for overriding it on this call. (OpenAPI Request Body
-Objects do not have a `deprecated` field.)
+there is no parameter for overriding it on this call.
 
 ### Example
 
@@ -591,7 +590,6 @@ Like `with_request_body/3` but overrides the default content type
 
 The `description` field in the generated OpenAPI `requestBody` object is
 sourced automatically from the `-spectra()` attribute on the schema type.
-(OpenAPI Request Body Objects do not have a `deprecated` field.)
 
 ### Example
 
@@ -792,9 +790,7 @@ check_parameter_location(_Endpoint, _ParameterSpec) ->
 Generates a complete OpenAPI 3.1 specification from a list of endpoints.
 
 This function takes a list of endpoint specifications and generates a complete OpenAPI document
-with paths, operations, and component schemas. Raises `badarg` if two body
-types map to the same component name with different schemas, if two endpoints
-share `{Path, Method}`, or if a discriminated union definition is invalid.
+with paths, operations, and component schemas.
 
 ### Returns
 {ok, OpenAPISpec} containing the complete OpenAPI 3.1 document, or {error, Errors} if generation fails
