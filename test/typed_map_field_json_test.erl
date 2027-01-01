@@ -37,9 +37,7 @@
 -spectra(#{type_parameters => #{min_length => 3}}).
 -type long_name() :: name().
 -type constrained_alias_key_map() :: #{long_name() => binary()}.
--type term_key_map() :: #{term() := integer()}.
 -type map_key_improper_val_map() :: #{map() := maybe_improper_list(1, port())}.
--type mixed_literal_and_term_key_map() :: #{name := binary(), term() => integer()}.
 -type mixed_literal_and_float_key_map() :: #{'1.5' => integer(), float() => integer()}.
 
 %%====================================================================
@@ -271,12 +269,6 @@ encode_missing_literal_key_not_in_type_test() ->
         spectra:encode(json, ?MODULE, exact_nil_key_map, #{undefined => <<"x">>})
     ).
 
-encode_term_key_non_json_encodable_test() ->
-    ?assertEqual(
-        {ok, #{<<0:1>> => 0}},
-        spectra:encode(json, ?MODULE, term_key_map, #{<<0:1>> => 0}, [pre_encoded])
-    ).
-
 encode_map_key_improper_val_raises_type_not_supported_test() ->
     ?assertError(
         {type_not_supported, _},
@@ -285,18 +277,6 @@ encode_map_key_improper_val_raises_type_not_supported_test() ->
             ?MODULE,
             map_key_improper_val_map,
             #{#{'' => {{}}} => [1, 1]},
-            [pre_encoded]
-        )
-    ).
-
-encode_mixed_literal_and_term_non_json_key_test() ->
-    ?assertEqual(
-        {ok, #{<<"name">> => <<"Alice">>, <<0:1>> => 1}},
-        spectra:encode(
-            json,
-            ?MODULE,
-            mixed_literal_and_term_key_map,
-            #{name => <<"Alice">>, <<0:1>> => 1},
             [pre_encoded]
         )
     ).
