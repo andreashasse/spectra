@@ -4,12 +4,13 @@
     to_schema/3,
     to_schema_ref/4,
     add_schema_version/1,
-    schema_def_name/2,
-    config_key/1,
     new_state/3,
     to_schema_with_state/4,
     to_inline_schema_with_state/4,
-    to_component_schema/5,
+    to_component_schema/4,
+    component_ref_name/2,
+    component_def_key/2,
+    discover_component_refs/3,
     get_defs/1,
     get_ref_names/1,
     rewrite_schema_refs/2
@@ -21,12 +22,26 @@
 
 -define(SCHEMA_STATE_KEY, {?MODULE, active_schema_state}).
 
--type ref_key() ::
+-type named_ref_key() ::
     {module(), {type, atom(), arity()}, [spectra:sp_type()], spectra:sp_type_meta()}
     | {module(), {record, atom()}, [spectra:record_field_arg()], spectra:sp_type_meta()}.
+-type ref_key() ::
+    named_ref_key()
+    | {tagged, SchemaName :: binary(), Property :: binary(), Tag :: binary(), named_ref_key()}.
+%% A named schema: a type or record, or the copy of a discriminated union member
+%% that has the injected tag.
+-type component_ref() ::
+    {ref, module(), spectra:sp_type_reference()}
+    | {tagged, SchemaName :: binary(), Property :: binary(), Tag :: binary(), module(),
+        spectra:sp_type_reference()}.
+-type discriminator_object() :: #{
+    propertyName := binary(),
+    mapping := #{binary() => binary()}
+}.
 -type config_key() :: {spectra:nil_fields(), boolean(), spectra:unknown_fields()}.
 -type def_key() :: {ref_key(), config_key()}.
--type name_source() :: {module(), spectra:sp_type_reference()} | {name, binary()}.
+%% Called only when a definition needs a name, since it can load the type's module.
+-type name_source() :: fun(() -> binary()).
 -type active_entry() :: {pos_integer(), non_neg_integer(), name_source()}.
 -type visited_key() :: {module(), spectra:sp_type_reference(), [spectra:sp_type()]}.
 -type visited_set() :: #{visited_key() => true}.
@@ -39,11 +54,19 @@
     container_depth = 0 :: non_neg_integer(),
     inside_container = false :: boolean(),
     min_back_depth = infinity :: pos_integer() | infinity,
-    active = #{} :: #{ref_key() => active_entry()},
+    active = #{} :: #{def_key() => active_entry()},
     component_names = #{} :: #{def_key() => binary()},
     ref_names = #{} :: #{def_key() => binary()},
     used_names = #{} :: #{binary() => true},
-    defs = #{} :: #{binary() => json_schema_object()}
+    defs = #{} :: #{binary() => json_schema_object()},
+    %% True below a union, also through references, unlike inside_container
+    in_union = false :: boolean(),
+    %% True while a codec builds a schema
+    in_codec = false :: boolean(),
+    %% Refs to discriminated unions that already allow null
+    nullable_refs = #{} :: #{binary() => true},
+    %% The refs found so far while discover_component_refs/3 runs
+    discovered = undefined :: undefined | [component_ref()]
 }).
 -type schema_state() :: #schema_state{}.
 
@@ -61,6 +84,8 @@
     items => json_schema_object(),
     minItems => pos_integer(),
     anyOf => [json_schema_object()],
+    oneOf => [json_schema_object()],
+    discriminator => discriminator_object(),
     properties => #{binary() => json_schema_object()},
     required => [binary()],
     additionalProperties => boolean() | json_schema_object(),
@@ -90,6 +115,8 @@
     items => json_schema_object(),
     minItems => pos_integer(),
     anyOf => [json_schema_object()],
+    oneOf => [json_schema_object()],
+    discriminator => discriminator_object(),
     properties => #{binary() => json_schema_object()},
     required => [binary()],
     additionalProperties => boolean() | json_schema_object(),
@@ -100,6 +127,7 @@
     json_schema/0,
     json_schema_object/0,
     schema_state/0,
+    component_ref/0,
     config_key/0,
     def_key/0,
     ref_key/0
@@ -107,7 +135,10 @@
 
 %% API
 
--doc "Generates a JSON Schema object for `Type` using `Config` for codec and cache settings.".
+-doc """
+Generates a JSON Schema object for `Type` using `Config` for codec and cache settings.
+Discriminated unions emit `oneOf` with inlined members and no `discriminator`.
+""".
 -spec to_schema(spectra:type_info(), spectra:sp_type(), spectra:sp_config()) ->
     json_schema_object().
 to_schema(TypeInfo, Type, Config) ->
@@ -148,13 +179,46 @@ run_with_ambient_state(Fun) ->
             end
     end.
 
--spec schema_def_name(module(), spectra:sp_type_reference()) -> binary().
-schema_def_name(Module, {type, t, 0}) ->
+-spec schema_def_name(spectra:type_info(), spectra:sp_type_reference()) -> binary().
+schema_def_name(TypeInfo, TypeRef) ->
+    Type =
+        case TypeRef of
+            {type, Name, Arity} -> spectra_type_info:get_type(TypeInfo, Name, Arity);
+            {record, Name} -> spectra_type_info:get_record(TypeInfo, Name)
+        end,
+    case spectra_type:get_meta(Type) of
+        #{component_name := ComponentName} -> ComponentName;
+        #{} -> default_def_name(spectra_type_info:get_module(TypeInfo), TypeRef)
+    end.
+
+%% The name of a type that TypeInfo's module refers to. A type with a registered
+%% codec can be in a module without debug_info, so that module is not loaded.
+-spec referenced_def_name(
+    spectra:type_info(), module(), spectra:sp_type_reference(), spectra:sp_config()
+) -> binary().
+referenced_def_name(TypeInfo, Module, TypeRef, #sp_config{codecs = Codecs} = Config) ->
+    case spectra_type_info:get_module(TypeInfo) of
+        Module ->
+            schema_def_name(TypeInfo, TypeRef);
+        _ when is_map_key({Module, TypeRef}, Codecs) ->
+            default_def_name(Module, TypeRef);
+        _ ->
+            schema_def_name(spectra_module_types:get(Module, Config), TypeRef)
+    end.
+
+-spec name_source(
+    spectra:type_info(), module(), spectra:sp_type_reference(), spectra:sp_config()
+) -> name_source().
+name_source(TypeInfo, Module, TypeRef, Config) ->
+    fun() -> referenced_def_name(TypeInfo, Module, TypeRef, Config) end.
+
+-spec default_def_name(module(), spectra:sp_type_reference()) -> binary().
+default_def_name(Module, {type, t, 0}) ->
     ModuleStr = atom_to_list(Module),
     Parts = string:split(ModuleStr, ".", all),
     LastPart = lists:last(Parts),
     sanitize_def_name(capitalize_word(LastPart));
-schema_def_name(_Module, TypeRef) ->
+default_def_name(_Module, TypeRef) ->
     type_ref_to_def_name(TypeRef).
 
 -spec config_key(spectra:sp_config()) -> config_key().
@@ -193,7 +257,7 @@ to_schema_with_state(TypeInfo, Type, Config, State) ->
                 RootKey = {Module, TypeRef, [], #{}},
                 expand_ref(
                     RootKey,
-                    {Module, TypeRef},
+                    name_source(TypeInfo, Module, TypeRef, Config),
                     Type,
                     Config,
                     State,
@@ -234,22 +298,22 @@ to_ref_or_codec_schema(TypeInfo, TypeRef, SpType, Config, State) ->
         TypeRef,
         SpType,
         RootKey,
-        {Module, TypeRef},
+        name_source(TypeInfo, Module, TypeRef, Config),
         Config,
         State,
         fun(St) -> to_schema_for_sp_type(TypeInfo, SpType, Config, St) end
     ),
     {unwrap_schema(Result, SpType), State1}.
 
--spec to_component_schema(
-    spectra:type_info(),
-    spectra:sp_type_reference(),
-    binary(),
-    spectra:sp_config(),
-    schema_state()
-) ->
+-spec to_component_schema(component_ref(), binary(), spectra:sp_config(), schema_state()) ->
     {json_schema_object(), schema_state()}.
-to_component_schema(TypeInfo, TypeRef, ComponentName, Config, State) ->
+to_component_schema(CompRef, ComponentName, Config, State) ->
+    {Module, TypeRef} =
+        case CompRef of
+            {ref, M, R} -> {M, R};
+            {tagged, _SchemaName, _Property, _Tag, M, R} -> {M, R}
+        end,
+    TypeInfo = spectra_module_types:get(Module, Config),
     SpType =
         case TypeRef of
             {type, Name, Arity} ->
@@ -257,26 +321,68 @@ to_component_schema(TypeInfo, TypeRef, ComponentName, Config, State) ->
             {record, RecordName} ->
                 spectra_type_info:get_record(TypeInfo, RecordName)
         end,
-    Module = spectra_type_info:get_module(TypeInfo),
-    RootKey = {Module, TypeRef, [], #{}},
-    RootDefKey = {RootKey, config_key(Config)},
+    RootDefKey = component_def_key(CompRef, Config),
     case {State#schema_state.ref_names, State#schema_state.defs} of
         {#{RootDefKey := ComponentName}, #{ComponentName := ExistingSchema}} ->
             {ExistingSchema, State};
         _ ->
-            expand_component_root(
-                TypeInfo, Module, TypeRef, SpType, RootKey, RootDefKey, ComponentName, Config, State
-            )
+            ExpandFun =
+                case CompRef of
+                    {ref, _, _} ->
+                        fun(St) ->
+                            component_root_schema(
+                                TypeInfo, Module, TypeRef, SpType, ComponentName, Config, St
+                            )
+                        end;
+                    {tagged, _, Property, Tag, _, _} ->
+                        fun(St) ->
+                            tagged_member_schema(TypeInfo, SpType, Property, Tag, Config, St)
+                        end
+                end,
+            expand_component_root(RootDefKey, ComponentName, State, ExpandFun)
+    end.
+
+-spec component_ref_name(component_ref(), spectra:sp_config()) -> binary().
+component_ref_name({ref, Module, TypeRef}, Config) ->
+    schema_def_name(spectra_module_types:get(Module, Config), TypeRef);
+component_ref_name({tagged, SchemaName, _Property, _Tag, _Module, _TypeRef}, _Config) ->
+    SchemaName.
+
+-spec component_def_key(component_ref(), spectra:sp_config()) -> def_key().
+component_def_key({ref, Module, TypeRef}, Config) ->
+    {{Module, TypeRef, [], #{}}, config_key(Config)};
+component_def_key({tagged, SchemaName, Property, Tag, Module, TypeRef}, Config) ->
+    {{tagged, SchemaName, Property, Tag, {Module, TypeRef, [], #{}}}, config_key(Config)}.
+
+-doc """
+Returns the components that the OpenAPI schema of a component or an inline body
+type refers to because of a discriminated union.
+""".
+-spec discover_component_refs(
+    component_ref() | {module(), spectra:sp_type()}, spectra:sp_config(), binary()
+) -> [component_ref()].
+discover_component_refs(Target, Config, RefPrefix) ->
+    State = (new_state(RefPrefix, #{}, #{}))#schema_state{discovered = []},
+    {_Schema, State1} =
+        case Target of
+            {Module, Type} ->
+                TypeInfo = spectra_module_types:get(Module, Config),
+                to_schema_with_state(TypeInfo, Type, Config, State);
+            CompRef ->
+                to_component_schema(CompRef, component_ref_name(CompRef, Config), Config, State)
+        end,
+    case State1#schema_state.discovered of
+        Found when is_list(Found) -> lists:usort(Found)
     end.
 
 -spec with_active_frame(
-    ref_key(),
+    def_key(),
     name_source(),
     schema_state(),
     fun((schema_state()) -> {Result, schema_state()})
 ) ->
     {Result, pos_integer(), pos_integer() | infinity, boolean(), schema_state()}.
-with_active_frame(RefKey, NameSource, State, Fun) ->
+with_active_frame(DefKey, NameSource, State, Fun) ->
     MyDepth = State#schema_state.depth + 1,
     MyContainerDepth = State#schema_state.container_depth,
     ParentMinBack = State#schema_state.min_back_depth,
@@ -286,7 +392,7 @@ with_active_frame(RefKey, NameSource, State, Fun) ->
         inside_container = false,
         min_back_depth = infinity,
         active = (State#schema_state.active)#{
-            RefKey => {MyDepth, MyContainerDepth, NameSource}
+            DefKey => {MyDepth, MyContainerDepth, NameSource}
         }
     },
     {Result, State2} = Fun(State1),
@@ -296,7 +402,7 @@ with_active_frame(RefKey, NameSource, State, Fun) ->
         depth = MyDepth - 1,
         inside_container = EnteredFromContainer,
         min_back_depth = min_depth(ParentMinBack, PropagatedMinBack),
-        active = maps:remove(RefKey, State2#schema_state.active)
+        active = maps:remove(DefKey, State2#schema_state.active)
     },
     {Result, MyDepth, ChildMinBack, EnteredFromContainer, State3}.
 
@@ -321,34 +427,36 @@ in_container(State, Fun) ->
     },
     {Result, State3}.
 
--spec expand_component_root(
+-spec component_root_schema(
     spectra:type_info(),
     module(),
     spectra:sp_type_reference(),
     spectra:sp_type(),
-    ref_key(),
-    def_key(),
     binary(),
     spectra:sp_config(),
     schema_state()
 ) ->
     {json_schema_object(), schema_state()}.
-expand_component_root(
-    TypeInfo, Module, TypeRef, SpType, RootKey, RootDefKey, ComponentName, Config, State
+component_root_schema(TypeInfo, Module, TypeRef, SpType, ComponentName, Config, State) ->
+    case try_codec_schema_with_state(TypeInfo, Module, TypeRef, SpType, Config, State) of
+        {ok, CodecSchema, StCodec} ->
+            {maps:remove('$schema', CodecSchema), StCodec};
+        {continue, StContinue} ->
+            StMarked = mark_nullable_union(TypeInfo, SpType, ComponentName, Config, StContinue),
+            {Res, StExp} = to_schema_for_sp_type(TypeInfo, SpType, Config, StMarked),
+            {unwrap_schema(Res, SpType), StExp}
+    end.
+
+-spec expand_component_root(
+    def_key(),
+    binary(),
+    schema_state(),
+    fun((schema_state()) -> {json_schema_object(), schema_state()})
 ) ->
+    {json_schema_object(), schema_state()}.
+expand_component_root(RootDefKey, ComponentName, State, ExpandFun) ->
     {RawSchema, _MyDepth, _ChildMinBack, _EnteredFromContainer, State1} = with_active_frame(
-        RootKey,
-        {name, ComponentName},
-        State,
-        fun(St) ->
-            case try_codec_schema_with_state(TypeInfo, Module, TypeRef, SpType, Config, St) of
-                {ok, CodecSchema, StCodec} ->
-                    {maps:remove('$schema', CodecSchema), StCodec};
-                {continue, StContinue} ->
-                    {Res, StExp} = to_schema_for_sp_type(TypeInfo, SpType, Config, StContinue),
-                    {unwrap_schema(Res, SpType), StExp}
-            end
-        end
+        RootDefKey, fun() -> ComponentName end, State, ExpandFun
     ),
     case State1#schema_state.ref_names of
         #{RootDefKey := DefName} ->
@@ -374,12 +482,6 @@ unwrap_schema(Schema, _Type) ->
 -spec structural_meta(spectra:sp_type_meta()) -> spectra:sp_type_meta().
 structural_meta(Meta) ->
     maps:with([only, field_aliases, parameters], Meta).
-
--spec resolve_name_source(name_source()) -> binary().
-resolve_name_source({name, Name}) when is_binary(Name) ->
-    Name;
-resolve_name_source({Module, TypeRef}) when is_atom(Module), is_tuple(TypeRef) ->
-    schema_def_name(Module, TypeRef).
 
 -spec type_ref_to_def_name(spectra:sp_type_reference()) -> binary().
 type_ref_to_def_name({type, TypeName, Arity}) ->
@@ -435,7 +537,7 @@ allocate_def_name(DefKey, NameSource, State) ->
             #{DefKey := ComponentName} ->
                 ComponentName;
             #{} ->
-                BaseName = resolve_name_source(NameSource),
+                BaseName = NameSource(),
                 pick_unique_name(BaseName, State#schema_state.used_names)
         end,
     State1 = State#schema_state{
@@ -483,19 +585,19 @@ is_bare_ref(_) -> false.
     name_source(),
     spectra:sp_config(),
     schema_state(),
-    fun((schema_state()) -> {schema_result(), schema_state()})
+    fun((schema_state()) -> {schema_result() | {component, json_schema_object()}, schema_state()})
 ) ->
     {schema_result(), schema_state()}.
 expand_maybe_codec_ref(
     TypeInfo, Module, TypeRef, TargetType, RefKey, NameSource, Config, State, ExpandFun
 ) ->
     DefKey = {RefKey, config_key(Config)},
-    case check_ref_cache_or_cycle(DefKey, RefKey, TargetType, State) of
+    case check_ref_cache_or_cycle(DefKey, TargetType, State) of
         {hit, Result, State1} ->
             {Result, State1};
         miss ->
             {TagResult, MyDepth, ChildMinBack, EnteredFromContainer, State1} = with_active_frame(
-                RefKey,
+                DefKey,
                 NameSource,
                 State,
                 fun(St) ->
@@ -527,12 +629,12 @@ expand_maybe_codec_ref(
     {schema_result(), schema_state()}.
 expand_ref(RefKey, NameSource, TargetType, Config, State, ExpandFun) ->
     DefKey = {RefKey, config_key(Config)},
-    case check_ref_cache_or_cycle(DefKey, RefKey, TargetType, State) of
+    case check_ref_cache_or_cycle(DefKey, TargetType, State) of
         {hit, Result, State1} ->
             {Result, State1};
         miss ->
             {Result, MyDepth, ChildMinBack, EnteredFromContainer, State1} = with_active_frame(
-                RefKey, NameSource, State, ExpandFun
+                DefKey, NameSource, State, ExpandFun
             ),
             finalize_ref(
                 Result, DefKey, NameSource, MyDepth, ChildMinBack, EnteredFromContainer, State1
@@ -540,13 +642,13 @@ expand_ref(RefKey, NameSource, TargetType, Config, State, ExpandFun) ->
     end.
 
 -spec check_ref_cache_or_cycle(
-    def_key(), ref_key(), spectra:sp_type(), schema_state()
+    def_key(), spectra:sp_type(), schema_state()
 ) ->
     {hit, schema_result(), schema_state()} | miss.
-check_ref_cache_or_cycle(DefKey, RefKey, TargetType, State) ->
+check_ref_cache_or_cycle(DefKey, TargetType, State) ->
     RefPrefix = State#schema_state.ref_prefix,
     case {State#schema_state.ref_names, State#schema_state.active} of
-        {#{DefKey := DefName}, #{RefKey := {AncestorDepth, AncestorContainerDepth, _}}} ->
+        {#{DefKey := DefName}, #{DefKey := {AncestorDepth, AncestorContainerDepth, _}}} ->
             case State#schema_state.container_depth =:= AncestorContainerDepth of
                 true ->
                     {hit, unguarded_cycle, State};
@@ -558,7 +660,7 @@ check_ref_cache_or_cycle(DefKey, RefKey, TargetType, State) ->
             end;
         {#{DefKey := DefName}, _} ->
             {hit, #{'$ref' => <<RefPrefix/binary, DefName/binary>>}, State};
-        {_, #{RefKey := {AncestorDepth, AncestorContainerDepth, ActiveNameSource}}} ->
+        {_, #{DefKey := {AncestorDepth, AncestorContainerDepth, ActiveNameSource}}} ->
             case State#schema_state.container_depth =:= AncestorContainerDepth of
                 true ->
                     {hit, unguarded_cycle, State};
@@ -572,14 +674,14 @@ check_ref_cache_or_cycle(DefKey, RefKey, TargetType, State) ->
                     {hit, #{'$ref' => <<RefPrefix/binary, DefName/binary>>}, State2}
             end;
         _ ->
-            case is_growing_args_ref_key(RefKey, State#schema_state.active) of
+            case is_growing_args_def_key(DefKey, State#schema_state.active) of
                 true -> erlang:error({type_not_supported, TargetType});
                 false -> miss
             end
     end.
 
 -spec finalize_ref(
-    schema_result() | {codec, json_schema_object()},
+    schema_result() | {codec | component, json_schema_object()},
     def_key(),
     name_source(),
     pos_integer(),
@@ -593,6 +695,8 @@ finalize_ref({codec, CodecSchema}, DefKey, _NameSource, _MyDepth, _ChildMinBack,
         #{DefKey := DefName} -> store_def_ref(DefName, CodecSchema, State);
         #{} -> {CodecSchema, State}
     end;
+finalize_ref({component, Ref}, _DefKey, _NameSource, _MyDepth, _ChildMinBack, _Entered, State) ->
+    {Ref, State};
 finalize_ref(unguarded_cycle, _DefKey, _NameSource, _MyDepth, _ChildMinBack, _Entered, State) ->
     {unguarded_cycle, State};
 finalize_ref(Schema, DefKey, NameSource, MyDepth, ChildMinBack, EnteredFromContainer, State) ->
@@ -627,7 +731,8 @@ finalize_ref(Schema, DefKey, NameSource, MyDepth, ChildMinBack, EnteredFromConta
 try_codec_schema_with_state(TypeInfo, Module, TypeRef, TargetType, Config, State) ->
     CodecState = State#schema_state{
         container_depth = State#schema_state.container_depth + 1,
-        inside_container = true
+        inside_container = true,
+        in_codec = true
     },
     Prev = put(?SCHEMA_STATE_KEY, CodecState),
     try
@@ -643,7 +748,8 @@ try_codec_schema_with_state(TypeInfo, Module, TypeRef, TargetType, Config, State
                 end,
             StateRestored = State1#schema_state{
                 container_depth = State#schema_state.container_depth,
-                inside_container = State#schema_state.inside_container
+                inside_container = State#schema_state.inside_container,
+                in_codec = State#schema_state.in_codec
             },
             {HoistedSchema, State2} = hoist_external_defs(RawSchema, StateRestored),
             {ok, HoistedSchema, State2}
@@ -714,6 +820,12 @@ rewrite_schema_refs(Map, RewriteMap) when is_map(Map) ->
         fun
             (Key, Ref) when (Key =:= '$ref' orelse Key =:= <<"$ref">>), is_binary(Ref) ->
                 maps:get(Ref, RewriteMap, Ref);
+            (discriminator, #{mapping := Mapping} = Discriminator) ->
+                Discriminator#{
+                    mapping := maps:map(
+                        fun(_Tag, Ref) -> maps:get(Ref, RewriteMap, Ref) end, Mapping
+                    )
+                };
             (Key, Value) when
                 Key =:= enum;
                 Key =:= <<"enum">>;
@@ -777,16 +889,16 @@ hoist_map_values(Map, State) ->
     ),
     {maps:from_list(Entries), State1}.
 
--spec is_growing_args_ref_key(ref_key(), #{ref_key() => active_entry()}) -> boolean().
-is_growing_args_ref_key({Module, {type, _, _} = TypeRef, [_ | _] = Args, _Meta}, Active) ->
+-spec is_growing_args_def_key(def_key(), #{def_key() => active_entry()}) -> boolean().
+is_growing_args_def_key({{Module, {type, _, _} = TypeRef, [_ | _] = Args, _Meta}, _}, Active) ->
     PrevArgsList = [
         PrevArgs
-     || {M, {type, _, _} = TR, PrevArgs, _} <- maps:keys(Active),
+     || {{M, {type, _, _} = TR, PrevArgs, _}, _} <- maps:keys(Active),
         M =:= Module,
         TR =:= TypeRef
     ],
     has_growing_args(Args, PrevArgsList);
-is_growing_args_ref_key(_RefKey, _Active) ->
+is_growing_args_def_key(_DefKey, _Active) ->
     false.
 
 -spec is_growing_args_visited(
@@ -879,8 +991,10 @@ to_schema_for_sp_type(TypeInfo, Type, Config, State) ->
     case do_to_schema(TypeInfo, Type, Config, State) of
         {unguarded_cycle, State1} ->
             {unguarded_cycle, State1};
+        {Schema, #schema_state{discovered = undefined} = State1} ->
+            {merge_type_doc_into_schema(TypeInfo, Type, Schema, Config), State1};
         {Schema, State1} ->
-            {merge_type_doc_into_schema(TypeInfo, Type, Schema, Config), State1}
+            {Schema, State1}
     end.
 
 -spec do_to_schema(
@@ -900,13 +1014,16 @@ do_to_schema(
     Module = spectra_type_info:get_module(TypeInfo),
     RefKey = {Module, TypeRef, Args, structural_meta(Meta)},
     expand_maybe_codec_ref(
-        TypeInfo, Module, TypeRef, UserTypeRef, RefKey, {Module, TypeRef}, Config, State, fun(St) ->
-            Type = spectra_type_info:get_type(TypeInfo, N, Arity),
-            TypeWithoutVars0 = spectra_type:propagate_params(
-                UserTypeRef, spectra_util:apply_args(TypeInfo, Type, Args)
-            ),
-            TypeWithoutVars = spectra_abstract_code:apply_ref_meta(TypeWithoutVars0, Meta),
-            to_schema_for_sp_type(TypeInfo, TypeWithoutVars, Config, St)
+        TypeInfo,
+        Module,
+        TypeRef,
+        UserTypeRef,
+        RefKey,
+        name_source(TypeInfo, Module, TypeRef, Config),
+        Config,
+        State,
+        fun(St) ->
+            expand_type_ref(TypeInfo, UserTypeRef, {Module, TypeRef}, RefKey, Config, St)
         end
     );
 do_to_schema(
@@ -918,14 +1035,16 @@ do_to_schema(
     TypeRef = {type, TypeName, Arity},
     RefKey = {Mod, TypeRef, Args, structural_meta(Meta)},
     expand_maybe_codec_ref(
-        TypeInfo, Mod, TypeRef, RemoteRef, RefKey, {Mod, TypeRef}, Config, State, fun(St) ->
-            RemoteTypeInfo = spectra_module_types:get(Mod, Config),
-            RemoteType = spectra_type_info:get_type(RemoteTypeInfo, TypeName, Arity),
-            TypeResolved0 = spectra_type:propagate_params(
-                RemoteRef, spectra_util:apply_args(RemoteTypeInfo, RemoteType, Args)
-            ),
-            TypeResolved = spectra_abstract_code:apply_ref_meta(TypeResolved0, Meta),
-            to_schema_for_sp_type(RemoteTypeInfo, TypeResolved, Config, St)
+        TypeInfo,
+        Mod,
+        TypeRef,
+        RemoteRef,
+        RefKey,
+        name_source(TypeInfo, Mod, TypeRef, Config),
+        Config,
+        State,
+        fun(St) ->
+            expand_type_ref(TypeInfo, RemoteRef, {Mod, TypeRef}, RefKey, Config, St)
         end
     );
 do_to_schema(
@@ -938,17 +1057,16 @@ do_to_schema(
     Module = spectra_type_info:get_module(TypeInfo),
     RefKey = {Module, TypeRef, FieldTypes, structural_meta(Meta)},
     expand_maybe_codec_ref(
-        TypeInfo, Module, TypeRef, RecordRef, RefKey, {Module, TypeRef}, Config, State, fun(St) ->
-            #sp_rec{fields = Fields} = RecordType0 = spectra_type_info:get_record(TypeInfo, N),
-            RecordType1 = RecordType0#sp_rec{
-                fields = spectra_util:record_replace_vars(Fields, FieldTypes)
-            },
-            #sp_rec{} = RecordType = spectra_abstract_code:apply_ref_meta(RecordType1, Meta),
-            {Schema, St2} = record_to_schema_internal(TypeInfo, RecordType, Config, St),
-            {
-                merge_base_record_doc_into_schema(TypeInfo, RecordType, FieldTypes, Schema, Config),
-                St2
-            }
+        TypeInfo,
+        Module,
+        TypeRef,
+        RecordRef,
+        RefKey,
+        name_source(TypeInfo, Module, TypeRef, Config),
+        Config,
+        State,
+        fun(St) ->
+            record_ref_to_schema(TypeInfo, RecordRef, Config, St)
         end
     );
 %% Simple types
@@ -1037,10 +1155,10 @@ do_to_schema(TypeInfo, #sp_nonempty_list{type = ItemType}, Config, State) ->
         State1
     };
 %% Union types
+do_to_schema(TypeInfo, #sp_union{meta = #{discriminator := _}} = Union, Config, State) ->
+    in_union(State, fun(St) -> discriminated_union_schema(TypeInfo, Union, Config, St) end);
 do_to_schema(TypeInfo, #sp_union{types = Types}, Config, State) ->
-    PrevInside = State#schema_state.inside_container,
-    State1 = State#schema_state{inside_container = true},
-    {Result, State2} =
+    in_union(State, fun(State1) ->
         case lists:partition(fun(T) -> is_missing_type(TypeInfo, T, Config) end, Types) of
             {[], NonMissingTypes} ->
                 union_schema(TypeInfo, NonMissingTypes, Config, State1);
@@ -1049,18 +1167,18 @@ do_to_schema(TypeInfo, #sp_union{types = Types}, Config, State) ->
             {[_ | _], [SingleType]} ->
                 case to_schema_for_sp_type(TypeInfo, SingleType, Config, State1) of
                     {unguarded_cycle, St} -> {unguarded_cycle, St};
-                    {Schema, St} -> {missing_value_schema(Schema, Config), St}
+                    {Schema, St} -> {missing_value_schema(Schema, Config, St), St}
                 end;
             {[_ | _], OtherTypes} ->
                 case union_schema(TypeInfo, OtherTypes, Config, State1) of
                     {unguarded_cycle, St} -> {unguarded_cycle, St};
-                    {Schema, St} -> {missing_value_schema(Schema, Config), St}
+                    {Schema, St} -> {missing_value_schema(Schema, Config, St), St}
                 end
-        end,
-    {Result, State2#schema_state{inside_container = PrevInside}};
+        end
+    end);
 %% Map types
-do_to_schema(TypeInfo, #sp_map{fields = Fields}, Config, State) ->
-    map_fields_to_schema(TypeInfo, Fields, Config, State);
+do_to_schema(TypeInfo, #sp_map{} = Map, Config, State) ->
+    map_fields_to_schema(TypeInfo, spectra_util:drop_struct_field(Map), Config, State);
 %% Record types
 do_to_schema(TypeInfo, #sp_rec{} = RecordInfo, Config, State) ->
     record_to_schema_internal(TypeInfo, RecordInfo, Config, State);
@@ -1085,10 +1203,388 @@ do_to_schema(_TypeInfo, #sp_nonempty_improper_list{} = Type, _Config, _State) ->
 
 %% Helper functions
 
+-spec in_union(schema_state(), fun((schema_state()) -> {schema_result(), schema_state()})) ->
+    {schema_result(), schema_state()}.
+in_union(State, Fun) ->
+    {Result, State1} = Fun(State#schema_state{inside_container = true, in_union = true}),
+    {Result, State1#schema_state{
+        inside_container = State#schema_state.inside_container,
+        in_union = State#schema_state.in_union
+    }}.
+
+-spec resolve_type_ref(
+    spectra:type_info(), #sp_user_type_ref{} | #sp_remote_type{}, spectra:sp_config()
+) -> {spectra:type_info(), Target :: spectra:sp_type(), Resolved :: spectra:sp_type()}.
+resolve_type_ref(
+    TypeInfo,
+    #sp_user_type_ref{type_name = Name, variables = Args, arity = Arity, meta = Meta} = Ref,
+    _Config
+) ->
+    resolve_type_ref(TypeInfo, Ref, Name, Arity, Args, Meta);
+resolve_type_ref(
+    _TypeInfo,
+    #sp_remote_type{mfargs = {Mod, Name, Args}, arity = Arity, meta = Meta} = Ref,
+    Config
+) ->
+    resolve_type_ref(spectra_module_types:get(Mod, Config), Ref, Name, Arity, Args, Meta).
+
+-spec resolve_type_ref(
+    spectra:type_info(),
+    #sp_user_type_ref{} | #sp_remote_type{},
+    atom(),
+    arity(),
+    [spectra:sp_type()],
+    spectra:sp_type_meta()
+) -> {spectra:type_info(), Target :: spectra:sp_type(), Resolved :: spectra:sp_type()}.
+resolve_type_ref(TargetTypeInfo, Ref, Name, Arity, Args, Meta) ->
+    Target = spectra_type_info:get_type(TargetTypeInfo, Name, Arity),
+    Resolved = spectra_type:propagate_params(
+        Ref, spectra_util:apply_args(TargetTypeInfo, Target, Args)
+    ),
+    {TargetTypeInfo, Target, spectra_abstract_code:apply_ref_meta(Resolved, Meta)}.
+
+-spec expand_type_ref(
+    spectra:type_info(),
+    #sp_user_type_ref{} | #sp_remote_type{},
+    {module(), spectra:sp_type_reference()},
+    ref_key(),
+    spectra:sp_config(),
+    schema_state()
+) -> {schema_result() | {component, json_schema_object()}, schema_state()}.
+expand_type_ref(TypeInfo, Ref, {Module, TypeRef}, RefKey, Config, State) ->
+    {TargetTypeInfo, Target, Resolved} = resolve_type_ref(TypeInfo, Ref, Config),
+    CompRef = {ref, Module, TypeRef},
+    IsNested = State#schema_state.container_depth > 0 orelse State#schema_state.in_union,
+    case Target of
+        #sp_union{meta = #{discriminator := _}} when
+            IsNested, RefKey =:= {Module, TypeRef, [], #{}}
+        ->
+            case component_refs_to_schemas([CompRef], Config, State) of
+                {[#{'$ref' := <<_/binary>>} = Schema], State1} ->
+                    State2 = mark_nullable_union(
+                        TargetTypeInfo,
+                        Target,
+                        component_name(CompRef, Config, State),
+                        Config,
+                        State1
+                    ),
+                    {{component, Schema}, State2};
+                error ->
+                    to_schema_for_sp_type(TargetTypeInfo, Resolved, Config, State)
+            end;
+        _ ->
+            to_schema_for_sp_type(TargetTypeInfo, Resolved, Config, State)
+    end.
+
+-spec record_ref_to_schema(
+    spectra:type_info(), #sp_rec_ref{}, spectra:sp_config(), schema_state()
+) -> {json_schema_object(), schema_state()}.
+record_ref_to_schema(
+    TypeInfo, #sp_rec_ref{record_name = N, field_types = FieldTypes, meta = Meta}, Config, State
+) ->
+    #sp_rec{fields = Fields} = RecordType0 = spectra_type_info:get_record(TypeInfo, N),
+    RecordType1 = RecordType0#sp_rec{
+        fields = spectra_util:record_replace_vars(Fields, FieldTypes)
+    },
+    #sp_rec{} = RecordType = spectra_abstract_code:apply_ref_meta(RecordType1, Meta),
+    {Schema, State1} = record_to_schema_internal(TypeInfo, RecordType, Config, State),
+    case State1#schema_state.discovered of
+        undefined ->
+            {
+                merge_base_record_doc_into_schema(TypeInfo, RecordType, FieldTypes, Schema, Config),
+                State1
+            };
+        _ ->
+            {Schema, State1}
+    end.
+
+%% The name of a component that the OpenAPI output has. A parameter or header
+%% has no components for its unions, and neither has a standalone JSON Schema.
+-spec component_name(component_ref(), spectra:sp_config(), schema_state()) -> binary() | undefined.
+component_name(_CompRef, #sp_config{missing_value_as_null = false}, _State) ->
+    undefined;
+component_name(CompRef, Config, #schema_state{discovered = undefined, component_names = Names}) ->
+    maps:get(component_def_key(CompRef, Config), Names, undefined);
+component_name(CompRef, Config, _State) ->
+    component_ref_name(CompRef, Config).
+
+-spec component_refs_to_schemas([component_ref()], spectra:sp_config(), schema_state()) ->
+    {[json_schema_object()], schema_state()} | error.
+component_refs_to_schemas(CompRefs, Config, #schema_state{ref_prefix = RefPrefix} = State) ->
+    Names = [component_name(CompRef, Config, State) || CompRef <- CompRefs],
+    case lists:member(undefined, Names) of
+        true ->
+            error;
+        false ->
+            Refs = [#{'$ref' => <<RefPrefix/binary, Name/binary>>} || <<Name/binary>> <- Names],
+            State1 =
+                case State#schema_state.discovered of
+                    undefined -> State;
+                    Found -> State#schema_state{discovered = CompRefs ++ Found}
+                end,
+            {Refs, State1}
+    end.
+
+-spec mark_nullable_union(
+    spectra:type_info(),
+    spectra:sp_type(),
+    binary() | undefined,
+    spectra:sp_config(),
+    schema_state()
+) -> schema_state().
+mark_nullable_union(
+    TypeInfo, #sp_union{meta = #{discriminator := _}} = Union, <<Name/binary>>, Config, State
+) ->
+    case
+        missing_value_allows_null(Config) andalso
+            spectra_discriminator:resolve_openapi(TypeInfo, Union, Config)
+    of
+        {ok, #{missing_types := [_ | _]}} ->
+            Ref = <<(State#schema_state.ref_prefix)/binary, Name/binary>>,
+            State#schema_state{nullable_refs = (State#schema_state.nullable_refs)#{Ref => true}};
+        _ ->
+            State
+    end;
+mark_nullable_union(_TypeInfo, _Type, _Name, _Config, State) ->
+    State.
+
+-spec discriminated_union_schema(
+    spectra:type_info(), #sp_union{}, spectra:sp_config(), schema_state()
+) -> {json_schema_object(), schema_state()}.
+discriminated_union_schema(TypeInfo, Union, #sp_config{missing_value_as_null = false} = Config, St) ->
+    inline_discriminated_union(TypeInfo, Union, Config, St);
+discriminated_union_schema(
+    TypeInfo, Union, Config, #schema_state{discovered = undefined, component_names = Names} = St
+) when map_size(Names) =:= 0 ->
+    inline_discriminated_union(TypeInfo, Union, Config, St);
+discriminated_union_schema(TypeInfo, Union, Config, State) ->
+    case spectra_discriminator:resolve_openapi(TypeInfo, Union, Config) of
+        {ok, Info} ->
+            component_discriminated_union(TypeInfo, Union, Info, Config, State);
+        {error, _} when State#schema_state.in_codec ->
+            %% A codec asks for a JSON Schema, where members do not need a name
+            inline_discriminated_union(TypeInfo, Union, Config, State);
+        {error, Reason} ->
+            erlang:error({invalid_discriminator, Reason})
+    end.
+
+-spec component_discriminated_union(
+    spectra:type_info(),
+    #sp_union{},
+    spectra_discriminator:openapi_info(),
+    spectra:sp_config(),
+    schema_state()
+) -> {json_schema_object(), schema_state()}.
+component_discriminated_union(TypeInfo, Union, Info, Config, State) ->
+    #{property := Property, missing_types := MissingTypes, members := Members} = Info,
+    CompRefs =
+        case Info of
+            #{mode := field} -> [{ref, Mod, Ref} || {_Tag, Mod, Ref} <- Members];
+            #{mode := injected} -> tagged_component_refs(TypeInfo, Union, Property, Members, Config)
+        end,
+    case component_refs_to_schemas(CompRefs, Config, State) of
+        error ->
+            inline_discriminated_union(TypeInfo, Union, Config, State);
+        {Refs, State1} ->
+            Mapping =
+                #{
+                    Tag => Ref
+                 || {{Tag, _, _}, #{'$ref' := Ref}} <- lists:zip(Members, Refs)
+                },
+            Schema = #{
+                oneOf => Refs, discriminator => #{propertyName => Property, mapping => Mapping}
+            },
+            {union_with_missing(Schema, MissingTypes, Config, State1), State1}
+    end.
+
+-spec inline_discriminated_union(
+    spectra:type_info(), #sp_union{}, spectra:sp_config(), schema_state()
+) -> {json_schema_object(), schema_state()}.
+inline_discriminated_union(TypeInfo, Union, Config, State) ->
+    Info =
+        case spectra_discriminator:resolve(TypeInfo, Union, Config) of
+            {ok, RuntimeInfo} -> RuntimeInfo;
+            {error, Reason} -> erlang:error({invalid_discriminator, Reason})
+        end,
+    #{missing_types := MissingTypes} = Info,
+    {Schemas, State1} =
+        case Info of
+            #{mode := field, non_missing_members := Members} ->
+                lists:mapfoldl(
+                    fun(Member, St) ->
+                        {Schema, St1} = to_schema_for_sp_type(TypeInfo, Member, Config, St),
+                        {unwrap_schema(Schema, Member), St1}
+                    end,
+                    State,
+                    Members
+                );
+            #{mode := injected, property := Property, tagged_members := Members} ->
+                UnionName = union_component_name(TypeInfo, Union, Property),
+                lists:mapfoldl(
+                    fun({Tag, Member}, St) ->
+                        inline_tagged_member(
+                            TypeInfo, Member, UnionName, Property, Tag, Config, St
+                        )
+                    end,
+                    State,
+                    Members
+                )
+        end,
+    {union_with_missing(#{oneOf => Schemas}, MissingTypes, Config, State1), State1}.
+
+-spec union_with_missing(
+    json_schema_object(), [spectra:sp_type()], spectra:sp_config(), schema_state()
+) -> json_schema_object().
+union_with_missing(Schema, [], _Config, _State) -> Schema;
+union_with_missing(Schema, [_ | _], Config, State) -> missing_value_schema(Schema, Config, State).
+
+-spec tagged_component_refs(
+    spectra:type_info(),
+    #sp_union{},
+    binary(),
+    [spectra_discriminator:openapi_member()],
+    spectra:sp_config()
+) -> [component_ref()].
+tagged_component_refs(TypeInfo, Union, Property, Members, Config) ->
+    UnionName = union_component_name(TypeInfo, Union, Property),
+    Names = [referenced_def_name(TypeInfo, Mod, Ref, Config) || {_Tag, Mod, Ref} <- Members],
+    [
+        begin
+            Suffix =
+                case [N || N <- Names, N =:= Name] of
+                    [_] -> <<>>;
+                    [_ | _] -> pascal_case_identifier(Tag)
+                end,
+            {tagged, <<UnionName/binary, Name/binary, Suffix/binary>>, Property, Tag, Mod, Ref}
+        end
+     || {{Tag, Mod, Ref}, Name} <- lists:zip(Members, Names)
+    ].
+
+%% The tagged copy of a member is a schema of its own, so that a recursive member
+%% does not get the tag where it is used outside the union.
+-spec inline_tagged_member(
+    spectra:type_info(),
+    spectra:sp_type(),
+    binary(),
+    binary(),
+    binary(),
+    spectra:sp_config(),
+    schema_state()
+) -> {json_schema_object(), schema_state()}.
+inline_tagged_member(TypeInfo, Member, UnionName, Property, Tag, Config, State) ->
+    ExpandFun = fun(St) ->
+        tagged_member_schema(TypeInfo, Member, Property, Tag, Config, St)
+    end,
+    case member_ref_key(TypeInfo, Member) of
+        undefined ->
+            ExpandFun(State);
+        MemberKey ->
+            {Module, TypeRef, _Args, _Meta} = MemberKey,
+            MemberName = referenced_def_name(TypeInfo, Module, TypeRef, Config),
+            Name = <<UnionName/binary, MemberName/binary>>,
+            {Schema, State1} = expand_ref(
+                {tagged, Name, Property, Tag, MemberKey},
+                fun() -> Name end,
+                Member,
+                Config,
+                State,
+                ExpandFun
+            ),
+            {unwrap_schema(Schema, Member), State1}
+    end.
+
+-spec member_ref_key(spectra:type_info(), spectra:sp_type()) ->
+    named_ref_key() | undefined.
+member_ref_key(
+    TypeInfo, #sp_user_type_ref{type_name = Name, variables = Args, arity = Arity, meta = Meta}
+) ->
+    {spectra_type_info:get_module(TypeInfo), {type, Name, Arity}, Args, structural_meta(Meta)};
+member_ref_key(
+    _TypeInfo, #sp_remote_type{mfargs = {Module, Name, Args}, arity = Arity, meta = Meta}
+) ->
+    {Module, {type, Name, Arity}, Args, structural_meta(Meta)};
+member_ref_key(TypeInfo, #sp_rec_ref{record_name = Name, field_types = FieldTypes, meta = Meta}) ->
+    {spectra_type_info:get_module(TypeInfo), {record, Name}, FieldTypes, structural_meta(Meta)};
+member_ref_key(_TypeInfo, _Type) ->
+    undefined.
+
+-spec tagged_member_schema(
+    spectra:type_info(), spectra:sp_type(), binary(), binary(), spectra:sp_config(), schema_state()
+) -> {json_schema_object(), schema_state()}.
+tagged_member_schema(TypeInfo, Member, Property, Tag, Config, State) ->
+    {Schema, State1} = member_object_schema(TypeInfo, Member, Config, State),
+    {inject_discriminator_property(Schema, Property, Tag), State1}.
+
+%% Follows the references of a member to its map or record without the $ref that a
+%% recursive type can give. spectra_discriminator already made sure that the
+%% references end in an object and that no codec handles them.
+-spec member_object_schema(
+    spectra:type_info(), spectra:sp_type(), spectra:sp_config(), schema_state()
+) -> {json_schema_object(), schema_state()}.
+member_object_schema(TypeInfo, Member, Config, State) ->
+    {Schema, State1} =
+        case Member of
+            #sp_rec_ref{} ->
+                record_ref_to_schema(TypeInfo, Member, Config, State);
+            _ when is_record(Member, sp_user_type_ref); is_record(Member, sp_remote_type) ->
+                {TargetTypeInfo, _Target, Resolved} = resolve_type_ref(TypeInfo, Member, Config),
+                member_object_schema(TargetTypeInfo, Resolved, Config, State);
+            _ ->
+                {ObjectSchema, St} = do_to_schema(TypeInfo, Member, Config, State),
+                {unwrap_schema(ObjectSchema, Member), St}
+        end,
+    case State1#schema_state.discovered of
+        undefined -> {merge_type_doc_into_schema(TypeInfo, Member, Schema, Config), State1};
+        _ -> {Schema, State1}
+    end.
+
+%% Adds the tag as a required property, also to the examples.
+-spec inject_discriminator_property(json_schema_object(), binary(), binary()) ->
+    json_schema_object().
+inject_discriminator_property(Schema, Property, Tag) ->
+    TagName = #{enum => [Property]},
+    Tagged = Schema#{
+        properties => (maps:get(properties, Schema, #{}))#{Property => #{enum => [Tag]}},
+        required => [Property | maps:get(required, Schema, [])]
+    },
+    maps:map(
+        fun
+            (propertyNames, #{anyOf := Schemas}) ->
+                any_of_schemas([TagName | Schemas]);
+            (propertyNames, KeySchema) ->
+                any_of_schemas([TagName, KeySchema]);
+            (examples, Examples) ->
+                [Example#{Property => Tag} || #{} = Example <- Examples];
+            (_Key, Value) ->
+                Value
+        end,
+        Tagged
+    ).
+
+-spec union_component_name(spectra:type_info(), #sp_union{}, binary()) -> binary().
+union_component_name(TypeInfo, #sp_union{meta = #{name := UnionRef}}, _Property) ->
+    schema_def_name(TypeInfo, UnionRef);
+union_component_name(_TypeInfo, #sp_union{}, Property) ->
+    case pascal_case_identifier(Property) of
+        <<>> -> <<"Union">>;
+        Name -> Name
+    end.
+
+-spec pascal_case_identifier(binary()) -> binary().
+pascal_case_identifier(Bin) ->
+    Words = re:split(Bin, <<"[^A-Za-z0-9]+">>, [{return, list}]),
+    sanitize_words(lists:map(fun capitalize_word/1, Words)).
+
+-spec sanitize_words([unicode:chardata()]) -> binary().
+sanitize_words(Words) ->
+    case unicode:characters_to_binary(Words) of
+        Bin when is_binary(Bin) -> Bin
+    end.
+
 -spec union_schema(spectra:type_info(), [spectra:sp_type()], spectra:sp_config(), schema_state()) ->
     {schema_result(), schema_state()}.
 union_schema(TypeInfo, Types, Config, State) ->
-    case try_generate_enum_schema(Types, TypeInfo, Config) of
+    case try_generate_enum_schema(Types, TypeInfo, Config, State) of
         not_all_literals ->
             generate_anyof_schema(TypeInfo, Types, Config, State);
         EnumSchema ->
@@ -1187,15 +1683,19 @@ is_missing_type_status(_TypeInfo, _Type, _Config, _Visited) ->
 %% A union with the missing value is encoded as null when it is not a field,
 %% for example as a whole body. With `nil_fields = omit`, and for an OpenAPI
 %% parameter or header, the schema stays as it was before null was allowed.
--spec missing_value_schema(json_schema_object(), spectra:sp_config()) -> json_schema_object().
-missing_value_schema(Schema, #sp_config{missing_value_as_null = false}) ->
-    Schema;
-missing_value_schema(Schema, #sp_config{nil_fields = omit}) ->
-    Schema;
-missing_value_schema(Schema, #sp_config{nil_fields = NilFields}) when
-    NilFields =:= null; NilFields =:= omit_or_null
-->
-    allow_null(Schema).
+-spec missing_value_schema(json_schema_object(), spectra:sp_config(), schema_state()) ->
+    json_schema_object().
+missing_value_schema(Schema, Config, State) ->
+    case missing_value_allows_null(Config) of
+        true -> allow_null(Schema, State);
+        false -> Schema
+    end.
+
+-spec missing_value_allows_null(spectra:sp_config()) -> boolean().
+missing_value_allows_null(#sp_config{missing_value_as_null = false}) -> false;
+missing_value_allows_null(#sp_config{nil_fields = omit}) -> false;
+missing_value_allows_null(#sp_config{nil_fields = null}) -> true;
+missing_value_allows_null(#sp_config{nil_fields = omit_or_null}) -> true.
 
 %% A list item that holds the missing value is encoded as null, since a list
 %% has no key to leave out.
@@ -1209,7 +1709,7 @@ list_item_schema(TypeInfo, ItemType, Config, State) ->
     ),
     ItemSchema = unwrap_schema(RawSchema, ItemType),
     case spectra_type:can_be_missing(TypeInfo, ItemType, Config) of
-        {true, _} -> {allow_null(ItemSchema), State1};
+        {true, _} -> {allow_null(ItemSchema, State1), State1};
         false -> {ItemSchema, State1}
     end.
 
@@ -1600,7 +2100,7 @@ field_schema(
     NilFields =:= null; NilFields =:= omit_or_null
 ->
     {RawSchema, State1} = to_schema_for_sp_type(TypeInfo, FieldType, Config, State),
-    {allow_null(unwrap_schema(RawSchema, FieldType)), State1};
+    {allow_null(unwrap_schema(RawSchema, FieldType), State1), State1};
 field_schema(TypeInfo, FieldType, _Missing, Config, State) ->
     {RawSchema, State1} = to_schema_for_sp_type(TypeInfo, FieldType, Config, State),
     {unwrap_schema(RawSchema, FieldType), State1}.
@@ -1610,23 +2110,25 @@ field_schema(TypeInfo, FieldType, _Missing, Config, State) ->
 is_field_required(false, _Config) -> true;
 is_field_required({true, _}, #sp_config{nil_fields = NilFields}) -> NilFields =:= null.
 
--spec allow_null(json_schema_object()) -> json_schema_object().
-allow_null(Schema) ->
-    case allows_null(Schema) of
+-spec allow_null(json_schema_object(), schema_state()) -> json_schema_object().
+allow_null(Schema, #schema_state{nullable_refs = NullableRefs}) ->
+    case allows_null(Schema, NullableRefs) of
         true -> Schema;
         false -> add_null(Schema)
     end.
 
--spec allows_null(json_schema_object()) -> boolean().
-allows_null(#{type := Types}) when is_list(Types) ->
+-spec allows_null(json_schema_object(), #{binary() => true}) -> boolean().
+allows_null(#{'$ref' := Ref}, NullableRefs) ->
+    is_map_key(Ref, NullableRefs);
+allows_null(#{type := Types}, _NullableRefs) when is_list(Types) ->
     lists:member(<<"null">>, Types);
-allows_null(#{enum := Values}) ->
+allows_null(#{enum := Values}, _NullableRefs) ->
     lists:member(null, Values);
-allows_null(#{anyOf := Schemas}) ->
-    lists:any(fun allows_null/1, Schemas);
-allows_null(#{type := <<"null">>}) ->
+allows_null(#{anyOf := Schemas}, NullableRefs) ->
+    lists:any(fun(S) -> allows_null(S, NullableRefs) end, Schemas);
+allows_null(#{type := <<"null">>}, _NullableRefs) ->
     true;
-allows_null(_Schema) ->
+allows_null(_Schema, _NullableRefs) ->
     false.
 
 -spec add_null(json_schema_object()) -> json_schema_object().
@@ -1652,7 +2154,7 @@ generate_anyof_schema(TypeInfo, Types, Config, State) ->
         [_ | _] = ConcreteSchemas -> {any_of_schemas(ConcreteSchemas), State1}
     end.
 
-try_generate_enum_schema(Types, TypeInfo, Config) ->
+try_generate_enum_schema(Types, TypeInfo, Config, State) ->
     case
         spectra_util:map_until_error(
             fun(T) -> expand_to_literals(T, TypeInfo, Config) end,
@@ -1676,7 +2178,7 @@ try_generate_enum_schema(Types, TypeInfo, Config) ->
                 {[_ | _], [_ | _]} ->
                     case literals_to_enum_schema(NonMissingLits) of
                         not_all_literals -> not_all_literals;
-                        EnumSchema -> missing_value_schema(EnumSchema, Config)
+                        EnumSchema -> missing_value_schema(EnumSchema, Config, State)
                     end
             end
     end.

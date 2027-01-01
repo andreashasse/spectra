@@ -57,6 +57,14 @@ points (rather than via mid-traversal dispatch), `TargetType` is the resolved ty
 definition and `spectra_type:type_args/1` returns `[]`. In practice this only
 affects codecs for generic types — they are naturally called from the traversal
 where the reference node is available.
+
+## Discriminated unions
+
+Discriminated union resolution calls `schema/5` during `encode`, `decode`, and
+schema generation to detect codec-backed members. Implement `schema/5` so it
+returns `continue` for every type the codec does not handle. If a codec omits
+the optional `schema/5` callback, it is treated as active and its types cannot
+be used as discriminated union members.
 """.
 
 -callback encode(

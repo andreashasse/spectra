@@ -31,12 +31,29 @@
     tags => [binary()]
 }.
 
+-type discriminator_mapping_target() ::
+    atom()
+    | sp_type_reference()
+    | {module(), atom()}
+    | {module(), sp_type_reference()}.
+-type discriminator_source() ::
+    field
+    | record_name
+    | struct_name
+    | #{binary() => discriminator_mapping_target()}.
+-type discriminator() :: #{
+    property := binary(),
+    source := discriminator_source()
+}.
+
 -type sp_type_meta() :: #{
     doc => type_doc(),
     name => sp_type_reference(),
     parameters => term(),
     only => [atom()],
-    field_aliases => #{atom() | integer() => binary()}
+    field_aliases => #{atom() | integer() => binary()},
+    discriminator => discriminator(),
+    component_name => binary()
 }.
 
 -type sp_function_spec_meta() :: #{
@@ -181,6 +198,9 @@ Return type for codec `decode/4` callbacks. See `spectra_codec`.
     type_doc/0,
     function_doc/0,
     sp_type_meta/0,
+    discriminator/0,
+    discriminator_source/0,
+    discriminator_mapping_target/0,
     sp_function_spec_meta/0,
     record_field_arg/0,
     error/0,
@@ -527,7 +547,7 @@ encode_with_codec(Format, TypeInfo, MaybeTypeRef, SpType, Data, Options, Config)
     {ok, dynamic()} | {error, [error()]}.
 finalize_encode(json, {ok, Json}, Options) ->
     case proplists:get_value(pre_encoded, Options, false) of
-        false -> {ok, json:encode(Json)};
+        false -> {ok, json_encode(Json)};
         true -> {ok, Json}
     end;
 finalize_encode(_Format, Result, _Options) ->
@@ -650,7 +670,7 @@ default_schema(Format, _TypeInfo, _SpType, _Config) ->
 finalize_schema(json_schema, SchemaMap, Options) ->
     case proplists:get_value(pre_encoded, Options, false) of
         true -> SchemaMap;
-        false -> json:encode(SchemaMap)
+        false -> json_encode(SchemaMap)
     end;
 finalize_schema(Format, _SchemaMap, _Options) ->
     erlang:error({unsupported_format, Format}).
@@ -755,14 +775,19 @@ type_ref_from_meta(SpType) ->
     fun((type_info()) -> Result)
 ) -> Result.
 with_type_info(ModuleOrTypeInfo, Config, Fun) ->
-    spectra_module_types:with_local_cache(Config, fun() ->
-        TypeInfo =
-            case is_atom(ModuleOrTypeInfo) of
-                true -> spectra_module_types:get(ModuleOrTypeInfo, Config);
-                false -> ModuleOrTypeInfo
-            end,
-        Fun(TypeInfo)
-    end).
+    try
+        spectra_module_types:with_local_cache(Config, fun() ->
+            TypeInfo =
+                case is_atom(ModuleOrTypeInfo) of
+                    true -> spectra_module_types:get(ModuleOrTypeInfo, Config);
+                    false -> ModuleOrTypeInfo
+                end,
+            Fun(TypeInfo)
+        end)
+    catch
+        error:{invalid_discriminator, _} = Cause ->
+            erlang:error(badarg, none, [{error_info, #{module => ?MODULE, cause => Cause}}])
+    end.
 
 -spec unknown_fields_config(sp_config(), [decode_option() | schema_option()]) ->
     {ok, sp_config()} | {error, {unknown_fields, {invalid_option, term()}}}.
@@ -823,14 +848,20 @@ valid_unknown_fields(Value) -> erlang:error({invalid_config, unknown_fields, Val
 -doc """
 Formats the `badarg` errors raised by `encode/5` for an invalid `nil_fields`
 option, by `decode/5` for an invalid `float_decoding` option, and by `decode/5`
-and `schema/4` for an invalid `unknown_fields` option. Called by `erl_error` and
-by Elixir to build the error message.
+and `schema/4` for an invalid `unknown_fields` option. Also formats the `badarg`
+that all three raise for an invalid discriminated union. Called by `erl_error`
+and by Elixir to build the error message.
 """.
 -spec format_error(Reason :: term(), StackTrace :: erlang:stacktrace()) ->
     #{pos_integer() | general => unicode:chardata()}.
 format_error(badarg, [{_M, _F, Arity, Info} | _]) when is_integer(Arity), Arity > 0 ->
     #{cause := Cause} = proplists:get_value(error_info, Info),
-    #{Arity => format_cause(Cause)}.
+    case Cause of
+        {invalid_discriminator, Reason} ->
+            #{general => spectra_discriminator:format_reason(Reason)};
+        _ ->
+            #{Arity => format_cause(Cause)}
+    end.
 
 -spec format_cause({nil_fields | float_decoding | unknown_fields, term()}) -> unicode:chardata().
 format_cause({nil_fields, null_with_omit_setting}) ->
@@ -851,6 +882,14 @@ format_cause({float_decoding, {invalid_option, Value}}) ->
     );
 format_cause({unknown_fields, {invalid_option, Value}}) ->
     io_lib:format("the unknown_fields option must be ignore or reject, got: ~tp", [Value]).
+
+%% Elixir's nil is JSON null, also inside term() values and codec output.
+-spec json_encode(json:encode_value()) -> iodata().
+json_encode(Json) ->
+    json:encode(Json, fun
+        (nil, _Encode) -> <<"null">>;
+        (Value, Encode) -> json:encode_value(Value, Encode)
+    end).
 
 json_decode(Binary) ->
     try
