@@ -1271,13 +1271,17 @@ recursive_discriminated_unions_test() ->
         Cases
     ).
 
-recursive_discriminated_unions_openapi_test() ->
-    with_nil_fields(omit_or_null, fun() ->
-        lists:foreach(
-            fun(Type) -> assert_all_positions_valid(?MODULE, Type) end,
-            [disc_field_tree, disc_record_tree, disc_chain]
-        )
-    end).
+%% Every case starts the external validator, which together can take more than
+%% the default 5 seconds.
+recursive_discriminated_unions_openapi_test_() ->
+    {timeout, 60, fun() ->
+        with_nil_fields(omit_or_null, fun() ->
+            lists:foreach(
+                fun(Type) -> assert_all_positions_valid(?MODULE, Type) end,
+                [disc_field_tree, disc_record_tree, disc_chain]
+            )
+        end)
+    end}.
 
 %% Uses the type as a body, a parameter, a null webhook payload and all at once.
 assert_all_positions_valid(Mod, Type) ->
@@ -1311,7 +1315,10 @@ assert_all_positions_valid(Mod, Type) ->
         ]
     ).
 
-codec_schema_reentry_openapi_test() ->
+codec_schema_reentry_openapi_test_() ->
+    {timeout, 60, fun codec_schema_reentry_openapi/0}.
+
+codec_schema_reentry_openapi() ->
     Source = fun(Mod, Types, Inner) ->
         "-module(" ++ Mod ++
             ").\n"
