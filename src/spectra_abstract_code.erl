@@ -701,7 +701,82 @@ apply_type_parameters(Type, #{}) ->
     Type.
 
 build_type_info(Module, IsBehaviour, NamedTypes) ->
-    lists:foldl(fun build_type_info_fold/2, spectra_type_info:new(Module, IsBehaviour), NamedTypes).
+    TypeInfo = lists:foldl(
+        fun build_type_info_fold/2, spectra_type_info:new(Module, IsBehaviour), NamedTypes
+    ),
+    precompute_missing_info(TypeInfo).
+
+-spec precompute_missing_info(spectra:type_info()) -> spectra:type_info().
+precompute_missing_info(TypeInfo) ->
+    WithTypes = spectra_type_info:map_types(
+        fun(T) -> populate_missing(TypeInfo, T) end, TypeInfo
+    ),
+    spectra_type_info:map_records(
+        fun(R) -> #sp_rec{} = populate_missing(TypeInfo, R) end, WithTypes
+    ).
+
+-spec populate_missing(spectra:type_info(), spectra:sp_type()) -> spectra:sp_type().
+populate_missing(TypeInfo, #sp_map{fields = Fields} = Map) ->
+    Updated = [
+        case F of
+            #literal_map_field{val_type = VT} ->
+                F#literal_map_field{
+                    val_type = populate_missing(TypeInfo, VT),
+                    missing = spectra_type:static_missing_info(TypeInfo, VT)
+                };
+            #typed_map_field{key_type = KT, val_type = VT} ->
+                F#typed_map_field{
+                    key_type = populate_missing(TypeInfo, KT),
+                    val_type = populate_missing(TypeInfo, VT)
+                }
+        end
+     || F <- Fields
+    ],
+    Map#sp_map{fields = Updated};
+populate_missing(TypeInfo, #sp_rec{fields = Fields} = Rec) ->
+    Updated = [
+        F#sp_rec_field{
+            type = populate_missing(TypeInfo, T),
+            missing = spectra_type:static_missing_info(TypeInfo, T)
+        }
+     || #sp_rec_field{type = T} = F <- Fields
+    ],
+    Rec#sp_rec{fields = Updated};
+populate_missing(TypeInfo, #sp_union{types = Types} = Union) ->
+    Union#sp_union{types = [populate_missing(TypeInfo, T) || T <- Types]};
+populate_missing(TypeInfo, #sp_type_with_variables{type = Inner} = TWV) ->
+    TWV#sp_type_with_variables{type = populate_missing(TypeInfo, Inner)};
+populate_missing(TypeInfo, #sp_list{type = Elem} = List) ->
+    List#sp_list{type = populate_missing(TypeInfo, Elem)};
+populate_missing(TypeInfo, #sp_nonempty_list{type = Elem} = List) ->
+    List#sp_nonempty_list{type = populate_missing(TypeInfo, Elem)};
+populate_missing(TypeInfo, #sp_maybe_improper_list{elements = Elem, tail = Tail} = List) ->
+    List#sp_maybe_improper_list{
+        elements = populate_missing(TypeInfo, Elem),
+        tail = populate_missing(TypeInfo, Tail)
+    };
+populate_missing(TypeInfo, #sp_nonempty_improper_list{elements = Elem, tail = Tail} = List) ->
+    List#sp_nonempty_improper_list{
+        elements = populate_missing(TypeInfo, Elem),
+        tail = populate_missing(TypeInfo, Tail)
+    };
+populate_missing(TypeInfo, #sp_tuple{fields = Fields} = Tuple) when is_list(Fields) ->
+    Tuple#sp_tuple{fields = [populate_missing(TypeInfo, F) || F <- Fields]};
+populate_missing(TypeInfo, #sp_function{args = any, return = Return} = Func) ->
+    Func#sp_function{return = populate_missing(TypeInfo, Return)};
+populate_missing(TypeInfo, #sp_function{args = Args, return = Return} = Func) when is_list(Args) ->
+    Func#sp_function{
+        args = [populate_missing(TypeInfo, A) || A <- Args],
+        return = populate_missing(TypeInfo, Return)
+    };
+populate_missing(TypeInfo, #sp_remote_type{mfargs = {Mod, Name, Args}} = Remote) ->
+    Remote#sp_remote_type{mfargs = {Mod, Name, [populate_missing(TypeInfo, A) || A <- Args]}};
+populate_missing(TypeInfo, #sp_user_type_ref{variables = Vars} = Ref) ->
+    Ref#sp_user_type_ref{variables = [populate_missing(TypeInfo, V) || V <- Vars]};
+populate_missing(TypeInfo, #sp_rec_ref{field_types = FieldTypes} = RecRef) ->
+    RecRef#sp_rec_ref{field_types = [{N, populate_missing(TypeInfo, T)} || {N, T} <- FieldTypes]};
+populate_missing(_TypeInfo, Other) ->
+    Other.
 
 build_type_info_fold({{type, Name, Arity}, Type}, TypeInfo) ->
     TaggedType = spectra_type:update_meta(Type, #{name => {type, Name, Arity}}),

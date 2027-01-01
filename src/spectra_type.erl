@@ -15,6 +15,7 @@ detection, and normalisation of `-spectra()` doc annotations.
     can_be_missing/3,
     is_missing_value/3,
     is_missing_value/4,
+    static_missing_info/2,
     get_meta/1,
     set_meta/2,
     update_meta/2,
@@ -25,6 +26,8 @@ detection, and normalisation of `-spectra()` doc annotations.
     normalize_doc/1,
     normalize_function_doc/1
 ]).
+
+-export_type([missing_info/0]).
 
 %% Functions meant to be used by external libraries like Spectral
 -ignore_xref([
@@ -39,6 +42,14 @@ detection, and normalisation of `-spectra()` doc annotations.
     normalize_doc/1,
     normalize_function_doc/1
 ]).
+
+-type missing_info() ::
+    dynamic
+    | none
+    | undefined
+    | nil
+    | both_undefined
+    | both_nil.
 
 -type visited_map() :: #{{module(), spectra:sp_type_reference()} => true}.
 -type var_env() :: #{
@@ -431,6 +442,267 @@ bind_vars(
          || {VarName, Arg} <- lists:zip(VarNames, Args)
         },
     {Inner, VarEnv}.
+
+-doc """
+Precomputes static missing-value metadata for `Type` within `TypeInfo`.
+
+Returns `dynamic` when determining missing-ness depends on a remote type,
+unbound type variable, missing local reference, or exceeds the step budget;
+otherwise returns a concrete summary equivalent to `can_be_missing/3` and
+`is_missing_value/4`.
+""".
+-spec static_missing_info(spectra:type_info(), spectra:sp_type()) -> missing_info().
+static_missing_info(TypeInfo, Type) ->
+    case static_can_be_missing(TypeInfo, Type, #{}, #{}, ?MAX_MISSING_STEPS) of
+        {dynamic, _Budget} ->
+            dynamic;
+        {false, _Budget} ->
+            none;
+        {{true, undefined}, _Budget} ->
+            static_missing_pair(TypeInfo, Type, undefined, nil, undefined, both_undefined);
+        {{true, nil}, _Budget} ->
+            static_missing_pair(TypeInfo, Type, nil, undefined, nil, both_nil)
+    end.
+
+-spec static_missing_pair(
+    spectra:type_info(),
+    spectra:sp_type(),
+    spectra:missing_value(),
+    spectra:missing_value(),
+    missing_info(),
+    missing_info()
+) -> missing_info().
+static_missing_pair(TypeInfo, Type, Primary, Secondary, OnlyPrimary, Both) ->
+    case static_is_missing_value(TypeInfo, Type, Primary, #{}, #{}, ?MAX_MISSING_STEPS) of
+        {true, _} ->
+            case static_is_missing_value(TypeInfo, Type, Secondary, #{}, #{}, ?MAX_MISSING_STEPS) of
+                {true, _} -> Both;
+                {false, _} -> OnlyPrimary;
+                {dynamic, _} -> dynamic
+            end;
+        _ ->
+            dynamic
+    end.
+
+-type static_var_env() :: #{atom() => {spectra:sp_type(), static_var_env()}}.
+
+-spec static_can_be_missing(
+    spectra:type_info(), spectra:sp_type(), static_var_env(), visited_map(), non_neg_integer()
+) -> {{true, spectra:missing_value()} | false | dynamic, non_neg_integer()}.
+static_can_be_missing(TypeInfo, Type, VarEnv, Visited, Budget) ->
+    case Type of
+        #sp_var{name = Name} ->
+            case VarEnv of
+                #{Name := {ArgType, ArgVarEnv}} ->
+                    static_can_be_missing(TypeInfo, ArgType, ArgVarEnv, Visited, Budget);
+                #{} ->
+                    {dynamic, Budget}
+            end;
+        #sp_type_with_variables{type = Type2} ->
+            static_can_be_missing(TypeInfo, Type2, VarEnv, Visited, Budget);
+        #sp_union{types = Types} ->
+            RevTypes = lists:reverse(Types),
+            case static_find_direct_missing(RevTypes, VarEnv) of
+                {true, _} = Missing ->
+                    {Missing, Budget};
+                dynamic ->
+                    {dynamic, Budget};
+                false ->
+                    static_find_union_missing(TypeInfo, RevTypes, VarEnv, Visited, Budget)
+            end;
+        #sp_literal{value = LiteralValue} when
+            LiteralValue =:= nil orelse LiteralValue =:= undefined
+        ->
+            {{true, LiteralValue}, Budget};
+        #sp_user_type_ref{} = Ref ->
+            case static_resolve_ref(TypeInfo, Ref, VarEnv, Visited, Budget) of
+                {ok, Resolved, NextVarEnv, NextVisited, NextBudget} ->
+                    static_can_be_missing(TypeInfo, Resolved, NextVarEnv, NextVisited, NextBudget);
+                {stop, Result, NextBudget} ->
+                    {Result, NextBudget}
+            end;
+        #sp_remote_type{} ->
+            {dynamic, Budget};
+        _ ->
+            {false, Budget}
+    end.
+
+-spec static_find_direct_missing([spectra:sp_type()], static_var_env()) ->
+    {true, spectra:missing_value()} | false | dynamic.
+static_find_direct_missing([], _VarEnv) ->
+    false;
+static_find_direct_missing([Type | Rest], VarEnv) ->
+    case static_direct_missing_literal(Type, VarEnv) of
+        false ->
+            static_find_direct_missing(Rest, VarEnv);
+        Result ->
+            Result
+    end.
+
+-spec static_direct_missing_literal(spectra:sp_type(), static_var_env()) ->
+    {true, spectra:missing_value()} | false | dynamic.
+static_direct_missing_literal(#sp_literal{value = Value}, _VarEnv) when
+    Value =:= nil orelse Value =:= undefined
+->
+    {true, Value};
+static_direct_missing_literal(#sp_var{name = Name}, VarEnv) ->
+    case VarEnv of
+        #{Name := {ArgType, ArgVarEnv}} ->
+            static_direct_missing_literal(ArgType, ArgVarEnv);
+        #{} ->
+            dynamic
+    end;
+static_direct_missing_literal(_, _VarEnv) ->
+    false.
+
+-spec static_find_union_missing(
+    spectra:type_info(), [spectra:sp_type()], static_var_env(), visited_map(), non_neg_integer()
+) -> {{true, spectra:missing_value()} | false | dynamic, non_neg_integer()}.
+static_find_union_missing(_TypeInfo, [], _VarEnv, _Visited, Budget) ->
+    {false, Budget};
+static_find_union_missing(_TypeInfo, _Types, _VarEnv, _Visited, 0) ->
+    {dynamic, 0};
+static_find_union_missing(TypeInfo, [Type | Rest], VarEnv, Visited, Budget) ->
+    case static_can_be_missing(TypeInfo, Type, VarEnv, Visited, Budget) of
+        {false, NextBudget} ->
+            static_find_union_missing(TypeInfo, Rest, VarEnv, Visited, NextBudget);
+        Result ->
+            Result
+    end.
+
+-spec static_is_missing_value(
+    spectra:type_info(),
+    spectra:sp_type(),
+    spectra:missing_value(),
+    static_var_env(),
+    visited_map(),
+    non_neg_integer()
+) -> {boolean() | dynamic, non_neg_integer()}.
+static_is_missing_value(TypeInfo, Type, Value, VarEnv, Visited, Budget) ->
+    case Type of
+        #sp_var{name = Name} ->
+            case VarEnv of
+                #{Name := {ArgType, ArgVarEnv}} ->
+                    static_is_missing_value(TypeInfo, ArgType, Value, ArgVarEnv, Visited, Budget);
+                #{} ->
+                    {dynamic, Budget}
+            end;
+        #sp_type_with_variables{type = Type2} ->
+            static_is_missing_value(TypeInfo, Type2, Value, VarEnv, Visited, Budget);
+        #sp_union{types = Types} ->
+            case static_union_has_direct(Types, Value, VarEnv) of
+                true ->
+                    {true, Budget};
+                dynamic ->
+                    {dynamic, Budget};
+                false ->
+                    static_find_union_is_missing(TypeInfo, Types, Value, VarEnv, Visited, Budget)
+            end;
+        #sp_literal{value = Value} ->
+            {true, Budget};
+        #sp_user_type_ref{} = Ref ->
+            case static_resolve_ref(TypeInfo, Ref, VarEnv, Visited, Budget) of
+                {ok, Resolved, NextVarEnv, NextVisited, NextBudget} ->
+                    static_is_missing_value(
+                        TypeInfo, Resolved, Value, NextVarEnv, NextVisited, NextBudget
+                    );
+                {stop, Result, NextBudget} ->
+                    {Result, NextBudget}
+            end;
+        #sp_remote_type{} ->
+            {dynamic, Budget};
+        _ ->
+            {false, Budget}
+    end.
+
+-spec static_union_has_direct([spectra:sp_type()], spectra:missing_value(), static_var_env()) ->
+    boolean() | dynamic.
+static_union_has_direct(Types, Value, VarEnv) ->
+    static_union_has_direct(Types, Value, VarEnv, false).
+
+-spec static_union_has_direct(
+    [spectra:sp_type()], spectra:missing_value(), static_var_env(), boolean()
+) -> boolean() | dynamic.
+static_union_has_direct([], _Value, _VarEnv, SawDynamic) ->
+    case SawDynamic of
+        true -> dynamic;
+        false -> false
+    end;
+static_union_has_direct([Type | Rest], Value, VarEnv, SawDynamic) ->
+    case static_direct_missing_literal(Type, VarEnv) of
+        {true, Value} ->
+            true;
+        dynamic ->
+            static_union_has_direct(Rest, Value, VarEnv, true);
+        _ ->
+            static_union_has_direct(Rest, Value, VarEnv, SawDynamic)
+    end.
+
+-spec static_find_union_is_missing(
+    spectra:type_info(),
+    [spectra:sp_type()],
+    spectra:missing_value(),
+    static_var_env(),
+    visited_map(),
+    non_neg_integer()
+) -> {boolean() | dynamic, non_neg_integer()}.
+static_find_union_is_missing(_TypeInfo, [], _Value, _VarEnv, _Visited, Budget) ->
+    {false, Budget};
+static_find_union_is_missing(_TypeInfo, _Types, _Value, _VarEnv, _Visited, 0) ->
+    {dynamic, 0};
+static_find_union_is_missing(TypeInfo, [Type | Rest], Value, VarEnv, Visited, Budget) ->
+    case static_is_missing_value(TypeInfo, Type, Value, VarEnv, Visited, Budget) of
+        {false, NextBudget} ->
+            static_find_union_is_missing(TypeInfo, Rest, Value, VarEnv, Visited, NextBudget);
+        Result ->
+            Result
+    end.
+
+-spec static_resolve_ref(
+    spectra:type_info(), #sp_user_type_ref{}, static_var_env(), visited_map(), non_neg_integer()
+) ->
+    {ok, spectra:sp_type(), static_var_env(), visited_map(), non_neg_integer()}
+    | {stop, false | dynamic, non_neg_integer()}.
+static_resolve_ref(_TypeInfo, _Ref, _VarEnv, _Visited, 0) ->
+    {stop, dynamic, 0};
+static_resolve_ref(
+    TypeInfo,
+    #sp_user_type_ref{type_name = TypeName, variables = Args, arity = TypeArity},
+    VarEnv,
+    Visited,
+    Budget
+) ->
+    Module = spectra_type_info:get_module(TypeInfo),
+    TypeRef = {type, TypeName, TypeArity},
+    case Args =:= [] andalso maps:is_key({Module, TypeRef}, Visited) of
+        true ->
+            {stop, false, Budget};
+        false ->
+            case spectra_type_info:find_type(TypeInfo, TypeName, TypeArity) of
+                error ->
+                    {stop, dynamic, Budget};
+                {ok, RefType} ->
+                    case static_bind_vars(RefType, Args, VarEnv) of
+                        {ok, Inner, NewVarEnv} ->
+                            NewVisited = mark_visited(Module, TypeRef, Args, Visited),
+                            {ok, Inner, NewVarEnv, NewVisited, Budget - 1};
+                        error ->
+                            {stop, dynamic, Budget}
+                    end
+            end
+    end.
+
+-spec static_bind_vars(spectra:sp_type(), [spectra:sp_type()], static_var_env()) ->
+    {ok, spectra:sp_type(), static_var_env()} | error.
+static_bind_vars(Type, [], _CallerVarEnv) ->
+    {ok, Type, #{}};
+static_bind_vars(#sp_type_with_variables{vars = VarNames, type = Inner}, Args, CallerVarEnv) when
+    length(VarNames) =:= length(Args)
+->
+    NewVarEnv = #{VarName => {Arg, CallerVarEnv} || {VarName, Arg} <- lists:zip(VarNames, Args)},
+    {ok, Inner, NewVarEnv};
+static_bind_vars(_Type, _Args, _CallerVarEnv) ->
+    error.
 
 -spec mark_visited(module(), spectra:sp_type_reference(), [spectra:sp_type()], visited_map()) ->
     visited_map().

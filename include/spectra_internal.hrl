@@ -15,7 +15,8 @@
     name :: atom(),
     binary_name :: binary(),
     type :: spectra:sp_type(),
-    default = undefined :: undefined | {value, term()}
+    default = undefined :: undefined | {value, term()},
+    missing = dynamic :: spectra_type:missing_info()
 }).
 -record(sp_rec, {
     name :: atom(),
@@ -95,7 +96,8 @@
     kind :: assoc | exact,
     name :: atom() | integer(),
     binary_name :: binary(),
-    val_type :: spectra:sp_type()
+    val_type :: spectra:sp_type(),
+    missing = dynamic :: spectra_type:missing_info()
 }).
 -record(typed_map_field, {
     kind :: assoc | exact,
