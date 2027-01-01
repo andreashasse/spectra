@@ -69,13 +69,13 @@ erl_abstract_code_parses_fun_types_test() ->
                         name = id,
                         binary_name = <<"id">>,
                         type = #sp_simple_type{type = integer},
-                        missing = none
+                        missing = []
                     },
                     #sp_rec_field{
                         name = handler,
                         binary_name = <<"handler">>,
                         type = #sp_function{args = any, return = #sp_simple_type{type = term}},
-                        missing = none
+                        missing = []
                     }
                 ],
             arity = 3,

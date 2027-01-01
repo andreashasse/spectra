@@ -384,12 +384,18 @@ map_literal_field_to_json({TypeInfo, Data, Config}, Type, {FieldsAcc, ConsumedKe
     | {error, [spectra:error()]}.
 map_typed_field_to_json(
     {TypeInfo, LiteralBinaryNames, Config},
-    #typed_map_field{kind = assoc, key_type = KeyType, val_type = ValueType},
+    #typed_map_field{kind = assoc, key_type = KeyType, val_type = ValueType, missing = Missing},
     {FieldsAcc, CurrentRemainingDataList}
 ) ->
     case
         map_typed_field_to_json_list(
-            TypeInfo, KeyType, ValueType, LiteralBinaryNames, CurrentRemainingDataList, Config
+            TypeInfo,
+            KeyType,
+            ValueType,
+            Missing,
+            LiteralBinaryNames,
+            CurrentRemainingDataList,
+            Config
         )
     of
         {ok, {NewFields, NextRemainingDataList}} ->
@@ -399,12 +405,19 @@ map_typed_field_to_json(
     end;
 map_typed_field_to_json(
     {TypeInfo, LiteralBinaryNames, Config},
-    #typed_map_field{kind = exact, key_type = KeyType, val_type = ValueType} = Type,
+    #typed_map_field{kind = exact, key_type = KeyType, val_type = ValueType, missing = Missing} =
+        Type,
     {FieldsAcc, CurrentRemainingDataList}
 ) ->
     case
         map_typed_field_to_json_list(
-            TypeInfo, KeyType, ValueType, LiteralBinaryNames, CurrentRemainingDataList, Config
+            TypeInfo,
+            KeyType,
+            ValueType,
+            Missing,
+            LiteralBinaryNames,
+            CurrentRemainingDataList,
+            Config
         )
     of
         {ok, {NewFields, NextRemainingDataList}} ->
@@ -423,134 +436,54 @@ map_typed_field_to_json(
     TypeInfo :: spectra:type_info(),
     KeyType :: spectra:sp_type(),
     ValueType :: spectra:sp_type(),
+    Missing :: spectra_type:missing_info(),
     LiteralBinaryNames :: #{binary() => true},
     DataList :: [{dynamic(), dynamic()}],
     Config :: spectra:sp_config()
 ) ->
     {ok, {[{json:encode_value(), json:encode_value()}], [{dynamic(), dynamic()}]}}
     | {error, [spectra:error()]}.
-map_typed_field_to_json_list(TypeInfo, KeyType, ValueType, LiteralBinaryNames, DataList, Config) ->
-    Ctx = {TypeInfo, KeyType, ValueType, LiteralBinaryNames, Config},
-    map_typed_field_to_json_loop(DataList, Ctx, {unknown, unknown}, [], []).
-
--type missing_cache() :: {unknown | boolean(), unknown | boolean()}.
-
--type typed_map_encode_ctx() :: {
-    spectra:type_info(),
-    spectra:sp_type(),
-    spectra:sp_type(),
-    #{binary() => true},
-    spectra:sp_config()
-}.
-
--spec map_typed_field_to_json_loop(
-    [{dynamic(), dynamic()}],
-    typed_map_encode_ctx(),
-    missing_cache(),
-    [{json:encode_value(), json:encode_value()}],
-    [{dynamic(), dynamic()}]
+map_typed_field_to_json_list(
+    TypeInfo, KeyType, ValueType, Missing, LiteralBinaryNames, DataList, Config
 ) ->
-    {ok, {[{json:encode_value(), json:encode_value()}], [{dynamic(), dynamic()}]}}
-    | {error, [spectra:error()]}.
-map_typed_field_to_json_loop([], _Ctx, _Cache, FieldsAcc, RemainingAcc) ->
-    {ok, {FieldsAcc, RemainingAcc}};
-map_typed_field_to_json_loop(
-    [{Key, Value} | Rest],
-    {TypeInfo, KeyType, ValueType, LiteralBinaryNames, Config} = Ctx,
-    Cache,
-    FieldsAcc,
-    RemainingAcc
-) ->
-    case to_json_map_key(TypeInfo, KeyType, Key, Config) of
-        {ok, KeyJson} ->
-            case maps:is_key(key_to_binary(KeyJson), LiteralBinaryNames) of
-                true ->
-                    {error, [
-                        sp_error:type_mismatch(KeyType, Key, #{
-                            message => <<"collides with literal field">>
-                        })
-                    ]};
-                false when Value =:= undefined orelse Value =:= nil ->
-                    {IsMissing, NextCache} = check_typed_missing(
-                        Cache, TypeInfo, ValueType, Value, Config
-                    ),
-                    case IsMissing of
-                        true ->
-                            map_typed_field_to_json_loop(
-                                Rest,
-                                Ctx,
-                                NextCache,
-                                add_missing_field(KeyJson, FieldsAcc, Config),
-                                RemainingAcc
-                            );
-                        false ->
-                            encode_typed_field_value(
-                                Rest, Ctx, NextCache, Key, KeyJson, Value, FieldsAcc, RemainingAcc
-                            )
-                    end;
-                false ->
-                    encode_typed_field_value(
-                        Rest, Ctx, Cache, Key, KeyJson, Value, FieldsAcc, RemainingAcc
-                    )
-            end;
-        {error, _Errs} ->
-            map_typed_field_to_json_loop(
-                Rest, Ctx, Cache, FieldsAcc, [{Key, Value} | RemainingAcc]
-            )
-    end.
-
--spec check_typed_missing(
-    missing_cache(),
-    spectra:type_info(),
-    spectra:sp_type(),
-    spectra:missing_value(),
-    spectra:sp_config()
-) -> {boolean(), missing_cache()}.
-check_typed_missing({unknown, Nil}, TypeInfo, ValueType, undefined, Config) ->
-    IsMissing = spectra_type:is_missing_value(TypeInfo, ValueType, undefined, Config),
-    {IsMissing, {IsMissing, Nil}};
-check_typed_missing({Undef, _Nil} = Cache, _TypeInfo, _ValueType, undefined, _Config) ->
-    {Undef, Cache};
-check_typed_missing({Undef, unknown}, TypeInfo, ValueType, nil, Config) ->
-    IsMissing = spectra_type:is_missing_value(TypeInfo, ValueType, nil, Config),
-    {IsMissing, {Undef, IsMissing}};
-check_typed_missing({_Undef, Nil} = Cache, _TypeInfo, _ValueType, nil, _Config) ->
-    {Nil, Cache}.
-
--spec encode_typed_field_value(
-    [{dynamic(), dynamic()}],
-    typed_map_encode_ctx(),
-    missing_cache(),
-    dynamic(),
-    json:encode_value(),
-    dynamic(),
-    [{json:encode_value(), json:encode_value()}],
-    [{dynamic(), dynamic()}]
-) ->
-    {ok, {[{json:encode_value(), json:encode_value()}], [{dynamic(), dynamic()}]}}
-    | {error, [spectra:error()]}.
-encode_typed_field_value(
-    Rest,
-    {TypeInfo, _KeyType, ValueType, _LiteralBinaryNames, Config} = Ctx,
-    Cache,
-    Key,
-    KeyJson,
-    Value,
-    FieldsAcc,
-    RemainingAcc
-) ->
-    case to_json(TypeInfo, ValueType, Value, Config) of
-        {ok, ValueJson} ->
-            map_typed_field_to_json_loop(
-                Rest, Ctx, Cache, [{KeyJson, ValueJson} | FieldsAcc], RemainingAcc
-            );
-        {error, Errs} ->
-            Errs2 = lists:map(
-                fun(Err) -> sp_error:append_location(Err, Key) end,
-                Errs
-            ),
-            {error, Errs2}
-    end.
+    Fun = fun({Key, Value}, {FieldsAcc, RemainingAcc}) ->
+        case to_json_map_key(TypeInfo, KeyType, Key, Config) of
+            {ok, KeyJson} ->
+                case maps:is_key(key_to_binary(KeyJson), LiteralBinaryNames) of
+                    true ->
+                        {error, [
+                            sp_error:type_mismatch(KeyType, Key, #{
+                                message => <<"collides with literal field">>
+                            })
+                        ]};
+                    false ->
+                        case
+                            (Value =:= nil orelse Value =:= undefined) andalso
+                                is_missing(Missing, TypeInfo, ValueType, Value, Config)
+                        of
+                            true ->
+                                {ok, {add_missing_field(KeyJson, FieldsAcc, Config), RemainingAcc}};
+                            false ->
+                                case to_json(TypeInfo, ValueType, Value, Config) of
+                                    {ok, ValueJson} ->
+                                        {ok, {
+                                            [{KeyJson, ValueJson} | FieldsAcc],
+                                            RemainingAcc
+                                        }};
+                                    {error, Errs} ->
+                                        Errs2 = lists:map(
+                                            fun(Err) -> sp_error:append_location(Err, Key) end,
+                                            Errs
+                                        ),
+                                        {error, Errs2}
+                                end
+                        end
+                end;
+            {error, _Errs} ->
+                {ok, {FieldsAcc, [{Key, Value} | RemainingAcc]}}
+        end
+    end,
+    spectra_util:fold_until_error(Fun, {[], []}, DataList).
 
 %% JSON object keys are always strings, so atom literals (including booleans,
 %% `nil` and `undefined`) are written by name. The inverse of from_json_map_key/4.
@@ -708,16 +641,10 @@ do_record_to_json(TypeInfo, RecFieldTypesWithData, Config) ->
     spectra:sp_type(),
     spectra:sp_config()
 ) -> {true, spectra:missing_value()} | false.
-can_be_missing(none, _TypeInfo, _Type, _Config) ->
+can_be_missing([], _TypeInfo, _Type, _Config) ->
     false;
-can_be_missing(undefined, _TypeInfo, _Type, _Config) ->
-    {true, undefined};
-can_be_missing(both_undefined, _TypeInfo, _Type, _Config) ->
-    {true, undefined};
-can_be_missing(nil, _TypeInfo, _Type, _Config) ->
-    {true, nil};
-can_be_missing(both_nil, _TypeInfo, _Type, _Config) ->
-    {true, nil};
+can_be_missing([MissingValue | _], _TypeInfo, _Type, _Config) ->
+    {true, MissingValue};
 can_be_missing(dynamic, TypeInfo, Type, Config) ->
     spectra_type:can_be_missing(TypeInfo, Type, Config).
 
@@ -728,16 +655,12 @@ can_be_missing(dynamic, TypeInfo, Type, Config) ->
     spectra:missing_value(),
     spectra:sp_config()
 ) -> boolean().
-is_missing(none, _TypeInfo, _Type, _Value, _Config) ->
+is_missing([], _TypeInfo, _Type, _Value, _Config) ->
     false;
-is_missing(both_undefined, _TypeInfo, _Type, _Value, _Config) ->
+is_missing([Value | _], _TypeInfo, _Type, Value, _Config) ->
     true;
-is_missing(both_nil, _TypeInfo, _Type, _Value, _Config) ->
-    true;
-is_missing(undefined, _TypeInfo, _Type, Value, _Config) ->
-    Value =:= undefined;
-is_missing(nil, _TypeInfo, _Type, Value, _Config) ->
-    Value =:= nil;
+is_missing([_Other | Rest], TypeInfo, Type, Value, Config) ->
+    is_missing(Rest, TypeInfo, Type, Value, Config);
 is_missing(dynamic, TypeInfo, Type, Value, Config) ->
     spectra_type:is_missing_value(TypeInfo, Type, Value, Config).
 

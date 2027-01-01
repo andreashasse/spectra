@@ -43,13 +43,7 @@ detection, and normalisation of `-spectra()` doc annotations.
     normalize_function_doc/1
 ]).
 
--type missing_info() ::
-    dynamic
-    | none
-    | undefined
-    | nil
-    | both_undefined
-    | both_nil.
+-type missing_info() :: dynamic | [spectra:missing_value()].
 
 -type visited_map() :: #{{module(), spectra:sp_type_reference()} => true}.
 -type var_env() :: #{
@@ -377,38 +371,6 @@ resolve_ref(
     TypeInfo,
     #sp_user_type_ref{type_name = TypeName, variables = Args, arity = TypeArity},
     #missing_ctx{
-        config = static,
-        var_env = VarEnv,
-        crossed_remote = CrossedRemote,
-        visited = Visited
-    } = Ctx,
-    Budget
-) ->
-    Module = spectra_type_info:get_module(TypeInfo),
-    TypeRef = {type, TypeName, TypeArity},
-    case Args =:= [] andalso maps:is_key({Module, TypeRef}, Visited) of
-        true ->
-            {stop, false, Budget};
-        false ->
-            case spectra_type_info:find_type(TypeInfo, TypeName, TypeArity) of
-                error ->
-                    {stop, dynamic, Budget};
-                {ok, RefType} ->
-                    case bind_vars_static(RefType, Args, TypeInfo, VarEnv, CrossedRemote) of
-                        {ok, Inner, NewVarEnv} ->
-                            NewVisited = mark_visited(Module, TypeRef, Args, Visited),
-                            {ok, TypeInfo, Inner,
-                                Ctx#missing_ctx{var_env = NewVarEnv, visited = NewVisited},
-                                Budget - 1};
-                        error ->
-                            {stop, dynamic, Budget}
-                    end
-            end
-    end;
-resolve_ref(
-    TypeInfo,
-    #sp_user_type_ref{type_name = TypeName, variables = Args, arity = TypeArity},
-    #missing_ctx{
         config = Config,
         var_env = VarEnv,
         crossed_remote = CrossedRemote,
@@ -421,17 +383,26 @@ resolve_ref(
     %% Only stop on Config#sp_config.codecs when reached through a remote type;
     %% local refs from the starting module may handle other formats or return `continue`.
     case
-        (CrossedRemote andalso maps:is_key({Module, TypeRef}, Config#sp_config.codecs)) orelse
+        (CrossedRemote andalso has_remote_codec(Config, Module, TypeRef)) orelse
             (Args =:= [] andalso maps:is_key({Module, TypeRef}, Visited))
     of
         true ->
             {stop, false, Budget};
         false ->
-            RefType = spectra_type_info:get_type(TypeInfo, TypeName, TypeArity),
-            {Inner, NewVarEnv} = bind_vars(RefType, Args, TypeInfo, VarEnv, CrossedRemote),
-            NewVisited = mark_visited(Module, TypeRef, Args, Visited),
-            {ok, TypeInfo, Inner, Ctx#missing_ctx{var_env = NewVarEnv, visited = NewVisited},
-                Budget - 1}
+            case lookup_local_type(TypeInfo, TypeName, TypeArity, Config) of
+                error ->
+                    {stop, dynamic, Budget};
+                {ok, RefType} ->
+                    case bind_ref_vars(RefType, Args, TypeInfo, VarEnv, CrossedRemote, Config) of
+                        {ok, Inner, NewVarEnv} ->
+                            NewVisited = mark_visited(Module, TypeRef, Args, Visited),
+                            {ok, TypeInfo, Inner,
+                                Ctx#missing_ctx{var_env = NewVarEnv, visited = NewVisited},
+                                Budget - 1};
+                        error ->
+                            {stop, dynamic, Budget}
+                    end
+            end
     end;
 resolve_ref(_TypeInfo, #sp_remote_type{}, #missing_ctx{config = static}, Budget) ->
     {stop, dynamic, Budget};
@@ -460,8 +431,8 @@ resolve_ref(
                     {stop, false, Budget};
                 error ->
                     RemoteType = spectra_type_info:get_type(RemoteTypeInfo, TypeName, TypeArity),
-                    {Inner, NewVarEnv} = bind_vars(
-                        RemoteType, Args, TypeInfo, VarEnv, CrossedRemote
+                    {ok, Inner, NewVarEnv} = bind_ref_vars(
+                        RemoteType, Args, TypeInfo, VarEnv, CrossedRemote, Config
                     ),
                     NewVisited = mark_visited(Mod, TypeRef, Args, Visited),
                     NextCtx = Ctx#missing_ctx{
@@ -473,18 +444,36 @@ resolve_ref(
             end
     end.
 
--spec bind_vars(
+-spec has_remote_codec(spectra:sp_config() | static, module(), spectra:sp_type_reference()) ->
+    boolean().
+has_remote_codec(static, _Module, _TypeRef) ->
+    false;
+has_remote_codec(#sp_config{codecs = Codecs}, Module, TypeRef) ->
+    maps:is_key({Module, TypeRef}, Codecs).
+
+-spec lookup_local_type(
+    spectra:type_info(), atom(), arity(), spectra:sp_config() | static
+) -> {ok, spectra:sp_type()} | error.
+lookup_local_type(TypeInfo, TypeName, TypeArity, static) ->
+    spectra_type_info:find_type(TypeInfo, TypeName, TypeArity);
+lookup_local_type(TypeInfo, TypeName, TypeArity, #sp_config{}) ->
+    {ok, spectra_type_info:get_type(TypeInfo, TypeName, TypeArity)}.
+
+-spec bind_ref_vars(
     spectra:sp_type(),
     [spectra:sp_type()],
     spectra:type_info(),
     var_env(),
-    boolean()
-) -> {spectra:sp_type(), var_env()}.
-bind_vars(Type, Args, CallerTypeInfo, CallerVarEnv, CallerCrossedRemote) ->
+    boolean(),
+    spectra:sp_config() | static
+) -> {ok, spectra:sp_type(), var_env()} | error.
+bind_ref_vars(Type, Args, CallerTypeInfo, CallerVarEnv, CallerCrossedRemote, static) ->
+    bind_vars_static(Type, Args, CallerTypeInfo, CallerVarEnv, CallerCrossedRemote);
+bind_ref_vars(Type, Args, CallerTypeInfo, CallerVarEnv, CallerCrossedRemote, #sp_config{}) ->
     {ok, Inner, NewVarEnv} = bind_vars_static(
         Type, Args, CallerTypeInfo, CallerVarEnv, CallerCrossedRemote
     ),
-    {Inner, NewVarEnv}.
+    {ok, Inner, NewVarEnv}.
 
 -spec bind_vars_static(
     spectra:sp_type(),
@@ -526,11 +515,11 @@ static_missing_info(TypeInfo, Type) ->
         {dynamic, _Budget} ->
             dynamic;
         {false, _Budget} ->
-            none;
+            [];
         {{true, undefined}, _Budget} ->
-            static_missing_pair(TypeInfo, Type, Ctx, undefined, nil, undefined, both_undefined);
+            static_missing_pair(TypeInfo, Type, Ctx, undefined, nil);
         {{true, nil}, _Budget} ->
-            static_missing_pair(TypeInfo, Type, Ctx, nil, undefined, nil, both_nil)
+            static_missing_pair(TypeInfo, Type, Ctx, nil, undefined)
     end.
 
 -spec static_missing_pair(
@@ -538,16 +527,14 @@ static_missing_info(TypeInfo, Type) ->
     spectra:sp_type(),
     #missing_ctx{},
     spectra:missing_value(),
-    spectra:missing_value(),
-    missing_info(),
-    missing_info()
+    spectra:missing_value()
 ) -> missing_info().
-static_missing_pair(TypeInfo, Type, Ctx, Primary, Secondary, OnlyPrimary, Both) ->
+static_missing_pair(TypeInfo, Type, Ctx, Primary, Secondary) ->
     case is_missing_value(TypeInfo, Type, Primary, Ctx, ?MAX_MISSING_STEPS) of
         {true, _} ->
             case is_missing_value(TypeInfo, Type, Secondary, Ctx, ?MAX_MISSING_STEPS) of
-                {true, _} -> Both;
-                {false, _} -> OnlyPrimary;
+                {true, _} -> [Primary, Secondary];
+                {false, _} -> [Primary];
                 {dynamic, _} -> dynamic
             end;
         _ ->

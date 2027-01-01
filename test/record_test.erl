@@ -24,14 +24,14 @@ missing_test() ->
                         name = name,
                         binary_name = <<"name">>,
                         type = #sp_simple_type{type = string},
-                        missing = none
+                        missing = []
                     },
                     #sp_rec_field{
                         name = age,
                         binary_name = <<"age">>,
                         type = #sp_simple_type{type = pos_integer},
                         default = {value, 1},
-                        missing = none
+                        missing = []
                     }
                 ],
             arity = 3,

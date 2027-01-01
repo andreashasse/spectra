@@ -213,207 +213,127 @@ normalize_type_ref(TypeInfo, Atom) ->
     NamedTypes :: #{atom() => spectra:sp_type()}
 ) ->
     spectra:sp_type().
-type_replace_vars(TypeInfo, Type, NamedTypes) ->
-    {Result, _Changed} = do_type_replace_vars(TypeInfo, Type, NamedTypes),
-    Result.
-
--spec do_type_replace_vars(
-    TypeInfo :: spectra:type_info(),
-    Type :: spectra:sp_type(),
-    NamedTypes :: #{atom() => spectra:sp_type()}
-) ->
-    {spectra:sp_type(), boolean()}.
-do_type_replace_vars(_TypeInfo, #sp_var{name = Name, meta = VarMeta}, NamedTypes) ->
+type_replace_vars(_TypeInfo, #sp_var{name = Name, meta = VarMeta}, NamedTypes) ->
     case NamedTypes of
         #{Name := Type} ->
-            {merge_meta(Type, VarMeta), true};
+            merge_meta(Type, VarMeta);
         #{} ->
             erlang:error({type_variable_not_found, Name})
     end;
-do_type_replace_vars(TypeInfo, #sp_type_with_variables{type = Type, meta = Meta}, NamedTypes) ->
-    {Replaced, _Changed} = do_type_replace_vars(TypeInfo, Type, NamedTypes),
-    {merge_meta(Replaced, Meta), true};
-do_type_replace_vars(TypeInfo, #sp_map{fields = Fields} = Map, NamedTypes) ->
-    case replace_map_fields(TypeInfo, Fields, NamedTypes) of
-        {_NewFields, false} -> {Map, false};
-        {NewFields, true} -> {Map#sp_map{fields = NewFields}, true}
-    end;
-do_type_replace_vars(TypeInfo, #sp_rec{fields = Fields} = Rec, NamedTypes) ->
-    case replace_rec_fields(TypeInfo, Fields, NamedTypes) of
-        {_NewFields, false} -> {Rec, false};
-        {NewFields, true} -> {Rec#sp_rec{fields = NewFields}, true}
-    end;
-do_type_replace_vars(TypeInfo, #sp_rec_ref{field_types = FieldTypes} = RecRef, NamedTypes) ->
-    case replace_rec_ref_fields(TypeInfo, FieldTypes, NamedTypes) of
-        {_NewFieldTypes, false} -> {RecRef, false};
-        {NewFieldTypes, true} -> {RecRef#sp_rec_ref{field_types = NewFieldTypes}, true}
-    end;
-do_type_replace_vars(
-    TypeInfo, #sp_user_type_ref{variables = Variables} = UserTypeRef, NamedTypes
-) ->
-    case replace_type_list(TypeInfo, Variables, NamedTypes) of
-        {_NewVars, false} -> {UserTypeRef, false};
-        {NewVars, true} -> {UserTypeRef#sp_user_type_ref{variables = NewVars}, true}
-    end;
-do_type_replace_vars(
+type_replace_vars(TypeInfo, #sp_type_with_variables{type = Type, meta = Meta}, NamedTypes) ->
+    Replaced = type_replace_vars(TypeInfo, Type, NamedTypes),
+    merge_meta(Replaced, Meta);
+type_replace_vars(TypeInfo, #sp_map{fields = Fields} = Map, NamedTypes) ->
+    Map#sp_map{
+        fields =
+            lists:map(
+                fun
+                    (#literal_map_field{val_type = FieldType} = Field) ->
+                        Field#literal_map_field{
+                            val_type = type_replace_vars(TypeInfo, FieldType, NamedTypes)
+                        };
+                    (#typed_map_field{key_type = KeyType, val_type = ValueType} = Field) ->
+                        Field#typed_map_field{
+                            key_type = type_replace_vars(TypeInfo, KeyType, NamedTypes),
+                            val_type = type_replace_vars(TypeInfo, ValueType, NamedTypes)
+                        }
+                end,
+                Fields
+            )
+    };
+type_replace_vars(TypeInfo, #sp_rec{fields = Fields} = Rec, NamedTypes) ->
+    Rec#sp_rec{
+        fields =
+            lists:map(
+                fun(#sp_rec_field{type = NType} = Field) ->
+                    Field#sp_rec_field{
+                        type = type_replace_vars(TypeInfo, NType, NamedTypes)
+                    }
+                end,
+                Fields
+            )
+    };
+type_replace_vars(TypeInfo, #sp_rec_ref{field_types = FieldTypes} = RecRef, NamedTypes) ->
+    RecRef#sp_rec_ref{
+        field_types = [
+            {FieldName, type_replace_vars(TypeInfo, FieldType, NamedTypes)}
+         || {FieldName, FieldType} <- FieldTypes
+        ]
+    };
+type_replace_vars(TypeInfo, #sp_user_type_ref{variables = Variables} = UserTypeRef, NamedTypes) ->
+    UserTypeRef#sp_user_type_ref{
+        variables = lists:map(
+            fun(Var) -> type_replace_vars(TypeInfo, Var, NamedTypes) end,
+            Variables
+        )
+    };
+type_replace_vars(
     TypeInfo, #sp_remote_type{mfargs = {Module, TypeName, Args}} = RemoteType, NamedTypes
 ) ->
-    case replace_type_list(TypeInfo, Args, NamedTypes) of
-        {_ResolvedArgs, false} ->
-            {RemoteType, false};
-        {ResolvedArgs, true} ->
-            {
-                RemoteType#sp_remote_type{
-                    mfargs = {Module, TypeName, ResolvedArgs}, arity = length(ResolvedArgs)
-                },
-                true
-            }
-    end;
-do_type_replace_vars(_TypeInfo, #sp_tuple{fields = any} = Tuple, _NamedTypes) ->
-    {Tuple, false};
-do_type_replace_vars(TypeInfo, #sp_tuple{fields = Fields} = Tuple, NamedTypes) when
-    is_list(Fields)
-->
-    case replace_type_list(TypeInfo, Fields, NamedTypes) of
-        {_NewFields, false} -> {Tuple, false};
-        {NewFields, true} -> {Tuple#sp_tuple{fields = NewFields}, true}
-    end;
-do_type_replace_vars(TypeInfo, #sp_function{args = any, return = Return} = Func, NamedTypes) ->
-    case do_type_replace_vars(TypeInfo, Return, NamedTypes) of
-        {_NewReturn, false} -> {Func, false};
-        {NewReturn, true} -> {Func#sp_function{return = NewReturn}, true}
-    end;
-do_type_replace_vars(TypeInfo, #sp_function{args = Args, return = Return} = Func, NamedTypes) when
+    ResolvedArgs = lists:map(
+        fun(Arg) -> type_replace_vars(TypeInfo, Arg, NamedTypes) end,
+        Args
+    ),
+    RemoteType#sp_remote_type{
+        mfargs = {Module, TypeName, ResolvedArgs}, arity = length(ResolvedArgs)
+    };
+type_replace_vars(_TypeInfo, #sp_tuple{fields = any} = Tuple, _NamedTypes) ->
+    Tuple;
+type_replace_vars(TypeInfo, #sp_tuple{fields = Fields} = Tuple, NamedTypes) when is_list(Fields) ->
+    Tuple#sp_tuple{
+        fields = lists:map(
+            fun(Field) -> type_replace_vars(TypeInfo, Field, NamedTypes) end,
+            Fields
+        )
+    };
+type_replace_vars(TypeInfo, #sp_function{args = any, return = Return} = Func, NamedTypes) ->
+    Func#sp_function{return = type_replace_vars(TypeInfo, Return, NamedTypes)};
+type_replace_vars(TypeInfo, #sp_function{args = Args, return = Return} = Func, NamedTypes) when
     is_list(Args)
 ->
-    {NewArgs, ArgsChanged} = replace_type_list(TypeInfo, Args, NamedTypes),
-    {NewReturn, RetChanged} = do_type_replace_vars(TypeInfo, Return, NamedTypes),
-    case ArgsChanged orelse RetChanged of
-        false -> {Func, false};
-        true -> {Func#sp_function{args = NewArgs, return = NewReturn}, true}
-    end;
-do_type_replace_vars(TypeInfo, #sp_union{types = Types} = Union, NamedTypes) ->
-    case replace_type_list(TypeInfo, Types, NamedTypes) of
-        {_NewTypes, false} -> {Union, false};
-        {NewTypes, true} -> {Union#sp_union{types = NewTypes}, true}
-    end;
-do_type_replace_vars(TypeInfo, #sp_list{type = ItemType} = List, NamedTypes) ->
-    case do_type_replace_vars(TypeInfo, ItemType, NamedTypes) of
-        {_NewItemType, false} -> {List, false};
-        {NewItemType, true} -> {List#sp_list{type = NewItemType}, true}
-    end;
-do_type_replace_vars(TypeInfo, #sp_nonempty_list{type = ItemType} = List, NamedTypes) ->
-    case do_type_replace_vars(TypeInfo, ItemType, NamedTypes) of
-        {_NewItemType, false} -> {List, false};
-        {NewItemType, true} -> {List#sp_nonempty_list{type = NewItemType}, true}
-    end;
-do_type_replace_vars(
+    Func#sp_function{
+        args = lists:map(
+            fun(Arg) -> type_replace_vars(TypeInfo, Arg, NamedTypes) end,
+            Args
+        ),
+        return = type_replace_vars(TypeInfo, Return, NamedTypes)
+    };
+type_replace_vars(TypeInfo, #sp_union{types = Types} = Union, NamedTypes) ->
+    Union#sp_union{
+        types =
+            lists:map(
+                fun(T) -> type_replace_vars(TypeInfo, T, NamedTypes) end,
+                Types
+            )
+    };
+type_replace_vars(TypeInfo, #sp_list{type = ItemType} = List, NamedTypes) ->
+    List#sp_list{
+        type = type_replace_vars(TypeInfo, ItemType, NamedTypes)
+    };
+type_replace_vars(TypeInfo, #sp_nonempty_list{type = ItemType} = List, NamedTypes) ->
+    List#sp_nonempty_list{
+        type = type_replace_vars(TypeInfo, ItemType, NamedTypes)
+    };
+type_replace_vars(
     TypeInfo, #sp_maybe_improper_list{elements = Elements, tail = Tail} = List, NamedTypes
 ) ->
-    {NewElements, ElemChanged} = do_type_replace_vars(TypeInfo, Elements, NamedTypes),
-    {NewTail, TailChanged} = do_type_replace_vars(TypeInfo, Tail, NamedTypes),
-    case ElemChanged orelse TailChanged of
-        false -> {List, false};
-        true -> {List#sp_maybe_improper_list{elements = NewElements, tail = NewTail}, true}
-    end;
-do_type_replace_vars(
+    List#sp_maybe_improper_list{
+        elements = type_replace_vars(TypeInfo, Elements, NamedTypes),
+        tail = type_replace_vars(TypeInfo, Tail, NamedTypes)
+    };
+type_replace_vars(
     TypeInfo, #sp_nonempty_improper_list{elements = Elements, tail = Tail} = List, NamedTypes
 ) ->
-    {NewElements, ElemChanged} = do_type_replace_vars(TypeInfo, Elements, NamedTypes),
-    {NewTail, TailChanged} = do_type_replace_vars(TypeInfo, Tail, NamedTypes),
-    case ElemChanged orelse TailChanged of
-        false -> {List, false};
-        true -> {List#sp_nonempty_improper_list{elements = NewElements, tail = NewTail}, true}
-    end;
-do_type_replace_vars(_TypeInfo, #sp_simple_type{} = Type, _NamedTypes) ->
-    {Type, false};
-do_type_replace_vars(_TypeInfo, #sp_literal{} = Type, _NamedTypes) ->
-    {Type, false};
-do_type_replace_vars(_TypeInfo, #sp_range{} = Type, _NamedTypes) ->
-    {Type, false}.
-
--spec replace_type_list(
-    spectra:type_info(), [spectra:sp_type()], #{atom() => spectra:sp_type()}
-) -> {[spectra:sp_type()], boolean()}.
-replace_type_list(_TypeInfo, [], _NamedTypes) ->
-    {[], false};
-replace_type_list(TypeInfo, [H | T] = List, NamedTypes) ->
-    {NewH, HChanged} = do_type_replace_vars(TypeInfo, H, NamedTypes),
-    {NewT, TChanged} = replace_type_list(TypeInfo, T, NamedTypes),
-    case HChanged orelse TChanged of
-        false -> {List, false};
-        true -> {[NewH | NewT], true}
-    end.
-
--spec replace_map_fields(
-    spectra:type_info(), [spectra:map_field()], #{atom() => spectra:sp_type()}
-) -> {[spectra:map_field()], boolean()}.
-replace_map_fields(_TypeInfo, [], _NamedTypes) ->
-    {[], false};
-replace_map_fields(TypeInfo, [Field | Rest] = List, NamedTypes) ->
-    {NewField, FieldChanged} =
-        case Field of
-            #literal_map_field{val_type = FieldType} ->
-                case do_type_replace_vars(TypeInfo, FieldType, NamedTypes) of
-                    {_NewFieldType, false} ->
-                        {Field, false};
-                    {NewFieldType, true} ->
-                        {Field#literal_map_field{val_type = NewFieldType, missing = dynamic}, true}
-                end;
-            #typed_map_field{key_type = KeyType, val_type = ValueType} ->
-                {NewKeyType, KeyChanged} = do_type_replace_vars(TypeInfo, KeyType, NamedTypes),
-                {NewValueType, ValChanged} = do_type_replace_vars(TypeInfo, ValueType, NamedTypes),
-                case KeyChanged orelse ValChanged of
-                    false ->
-                        {Field, false};
-                    true ->
-                        {
-                            Field#typed_map_field{key_type = NewKeyType, val_type = NewValueType},
-                            true
-                        }
-                end
-        end,
-    {NewRest, RestChanged} = replace_map_fields(TypeInfo, Rest, NamedTypes),
-    case FieldChanged orelse RestChanged of
-        false -> {List, false};
-        true -> {[NewField | NewRest], true}
-    end.
-
--spec replace_rec_fields(
-    spectra:type_info(), [#sp_rec_field{}], #{atom() => spectra:sp_type()}
-) -> {[#sp_rec_field{}], boolean()}.
-replace_rec_fields(_TypeInfo, [], _NamedTypes) ->
-    {[], false};
-replace_rec_fields(TypeInfo, [#sp_rec_field{type = NType} = Field | Rest] = List, NamedTypes) ->
-    {NewField, FieldChanged} =
-        case do_type_replace_vars(TypeInfo, NType, NamedTypes) of
-            {_NewType, false} ->
-                {Field, false};
-            {NewType, true} ->
-                {Field#sp_rec_field{type = NewType, missing = dynamic}, true}
-        end,
-    {NewRest, RestChanged} = replace_rec_fields(TypeInfo, Rest, NamedTypes),
-    case FieldChanged orelse RestChanged of
-        false -> {List, false};
-        true -> {[NewField | NewRest], true}
-    end.
-
--spec replace_rec_ref_fields(
-    spectra:type_info(), [spectra:record_field_arg()], #{atom() => spectra:sp_type()}
-) -> {[spectra:record_field_arg()], boolean()}.
-replace_rec_ref_fields(_TypeInfo, [], _NamedTypes) ->
-    {[], false};
-replace_rec_ref_fields(TypeInfo, [{FieldName, FieldType} = Entry | Rest] = List, NamedTypes) ->
-    {NewEntry, EntryChanged} =
-        case do_type_replace_vars(TypeInfo, FieldType, NamedTypes) of
-            {_NewFieldType, false} -> {Entry, false};
-            {NewFieldType, true} -> {{FieldName, NewFieldType}, true}
-        end,
-    {NewRest, RestChanged} = replace_rec_ref_fields(TypeInfo, Rest, NamedTypes),
-    case EntryChanged orelse RestChanged of
-        false -> {List, false};
-        true -> {[NewEntry | NewRest], true}
-    end.
+    List#sp_nonempty_improper_list{
+        elements = type_replace_vars(TypeInfo, Elements, NamedTypes),
+        tail = type_replace_vars(TypeInfo, Tail, NamedTypes)
+    };
+type_replace_vars(_TypeInfo, #sp_simple_type{} = Type, _NamedTypes) ->
+    Type;
+type_replace_vars(_TypeInfo, #sp_literal{} = Type, _NamedTypes) ->
+    Type;
+type_replace_vars(_TypeInfo, #sp_range{} = Type, _NamedTypes) ->
+    Type.
 
 -doc """
 Returns the fields of a map type without `__struct__`, which is never part of the JSON.

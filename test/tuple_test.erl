@@ -37,13 +37,13 @@ erl_abstract_code_parses_tuple_types_test() ->
                         name = id,
                         binary_name = <<"id">>,
                         type = #sp_simple_type{type = integer},
-                        missing = none
+                        missing = []
                     },
                     #sp_rec_field{
                         name = data,
                         binary_name = <<"data">>,
                         type = #sp_tuple{fields = any},
-                        missing = none
+                        missing = []
                     }
                 ],
             arity = 3,

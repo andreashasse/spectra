@@ -693,101 +693,117 @@ branching_non_regular_recursive_type_terminates_test() ->
 
 static_missing_info_test() ->
     TypeInfo = spectra_abstract_code:types_in_module(?MODULE),
+    Config = spectra:get_config(),
     Get = fun(Name) -> spectra_type_info:get_type(TypeInfo, Name, 0) end,
     Get1 = fun(Name) ->
         #sp_type_with_variables{type = Body} = spectra_type_info:get_type(TypeInfo, Name, 1),
         Body
     end,
+    Cases = [
+        {plain_atom, []},
+        {only_undef, [undefined]},
+        {aliased_missing, [undefined]},
+        {only_nil, [nil]},
+        {both_undef_first, [undefined, nil]},
+        {both_nil_first, [nil, undefined]},
+        {remote_nullable_bin, dynamic},
+        {remote_or_undef, dynamic},
+        {remote_or_both, [undefined, nil]},
+        {local_loop, []},
+        {local_mutual_opt_b, [undefined]},
+        {local_param_loop_int, dynamic},
+        {local_box_undef, [undefined]},
+        {local_box_remote, dynamic},
+        {order_div_undef, dynamic},
+        {order_div_nil, dynamic}
+    ],
+    lists:foreach(
+        fun({Name, Expected}) ->
+            Type = Get(Name),
+            Actual = spectra_type:static_missing_info(TypeInfo, Type),
+            ?assertEqual({Name, Expected}, {Name, Actual}),
+            case Actual of
+                dynamic ->
+                    ok;
+                List ->
+                    ExpectedCanBe =
+                        case List of
+                            [] -> false;
+                            [First | _] -> {true, First}
+                        end,
+                    RuntimeActual = {
+                        spectra_type:can_be_missing(TypeInfo, Type, Config),
+                        spectra_type:is_missing_value(TypeInfo, Type, undefined, Config),
+                        spectra_type:is_missing_value(TypeInfo, Type, nil, Config)
+                    },
+                    RuntimeExpected = {
+                        ExpectedCanBe,
+                        lists:member(undefined, List),
+                        lists:member(nil, List)
+                    },
+                    ?assertEqual({Name, RuntimeExpected}, {Name, RuntimeActual})
+            end
+        end,
+        Cases
+    ),
     DanglingRef = #sp_user_type_ref{type_name = does_not_exist_local, variables = [], arity = 0},
-    UnboundBox = spectra_type_info:get_type(TypeInfo, unbound_var_box, 1),
-    #sp_type_with_variables{type = #sp_map{fields = [ValField, KeepField]}} = UnboundBox,
+    #sp_type_with_variables{type = #sp_map{fields = [ValField, KeepField]}} =
+        spectra_type_info:get_type(TypeInfo, unbound_var_box, 1),
     ?assertEqual(
+        {dynamic, dynamic, [undefined], dynamic, dynamic, [undefined, nil]},
         {
-            none,
-            undefined,
-            undefined,
-            nil,
-            both_undefined,
-            both_nil,
-            dynamic,
-            dynamic,
-            both_undefined,
-            none,
-            undefined,
-            dynamic,
-            undefined,
-            dynamic,
-            dynamic,
-            dynamic,
-            undefined,
-            dynamic,
-            dynamic,
-            dynamic,
-            dynamic,
-            both_undefined
-        },
-        {
-            spectra_type:static_missing_info(TypeInfo, Get(plain_atom)),
-            spectra_type:static_missing_info(TypeInfo, Get(only_undef)),
-            spectra_type:static_missing_info(TypeInfo, Get(aliased_missing)),
-            spectra_type:static_missing_info(TypeInfo, Get(only_nil)),
-            spectra_type:static_missing_info(TypeInfo, Get(both_undef_first)),
-            spectra_type:static_missing_info(TypeInfo, Get(both_nil_first)),
-            spectra_type:static_missing_info(TypeInfo, Get(remote_nullable_bin)),
-            spectra_type:static_missing_info(TypeInfo, Get(remote_or_undef)),
-            spectra_type:static_missing_info(TypeInfo, Get(remote_or_both)),
-            spectra_type:static_missing_info(TypeInfo, Get(local_loop)),
-            spectra_type:static_missing_info(TypeInfo, Get(local_mutual_opt_b)),
-            spectra_type:static_missing_info(TypeInfo, Get(local_param_loop_int)),
-            spectra_type:static_missing_info(TypeInfo, Get(local_box_undef)),
-            spectra_type:static_missing_info(TypeInfo, Get(local_box_remote)),
             spectra_type:static_missing_info(TypeInfo, DanglingRef),
             ValField#literal_map_field.missing,
             KeepField#literal_map_field.missing,
-            spectra_type:static_missing_info(TypeInfo, Get(order_div_undef)),
-            spectra_type:static_missing_info(TypeInfo, Get(order_div_nil)),
             spectra_type:static_missing_info(TypeInfo, Get1(var_after_undef)),
             spectra_type:static_missing_info(TypeInfo, Get1(var_before_undef)),
             spectra_type:static_missing_info(TypeInfo, Get1(var_before_both))
         }
     ).
 
-static_missing_info_matches_runtime_test() ->
-    TypeInfo = spectra_abstract_code:types_in_module(?MODULE),
-    Config = spectra:get_config(),
-    Names = [
-        plain_atom,
-        only_undef,
-        aliased_missing,
-        only_nil,
-        both_undef_first,
-        both_nil_first,
-        local_loop,
-        local_mutual_opt_b,
-        local_box_undef,
-        remote_or_both
-    ],
-    lists:foreach(
-        fun(Name) ->
-            Type = spectra_type_info:get_type(TypeInfo, Name, 0),
-            Info = spectra_type:static_missing_info(TypeInfo, Type),
-            Expected =
-                case Info of
-                    none -> {false, false, false};
-                    undefined -> {{true, undefined}, true, false};
-                    nil -> {{true, nil}, false, true};
-                    both_undefined -> {{true, undefined}, true, true};
-                    both_nil -> {{true, nil}, true, true}
-                end,
-            Actual = {
-                spectra_type:can_be_missing(TypeInfo, Type, Config),
-                spectra_type:is_missing_value(TypeInfo, Type, undefined, Config),
-                spectra_type:is_missing_value(TypeInfo, Type, nil, Config)
-            },
-            ?assertEqual({Name, Expected}, {Name, Actual})
-        end,
-        Names
-    ).
+inline_map_arg_to_remote_generic_keeps_dynamic_missing_test() ->
+    LibMod = rev_lib_missing_test,
+    AppMod = rev_app_missing_test,
+    LibCode =
+        "-module(rev_lib_missing_test).\n"
+        "-compile([nowarn_unused_type]).\n"
+        "-type opt() :: binary() | undefined.\n"
+        "-type wrap(T) :: #{w := T}.\n"
+        "-export_type([opt/0, wrap/1]).\n",
+    AppCode =
+        "-module(rev_app_missing_test).\n"
+        "-compile([nowarn_unused_type]).\n"
+        "-type opt() :: binary().\n"
+        "-type t() :: rev_lib_missing_test:wrap(#{f := opt()}).\n"
+        "-export_type([opt/0, t/0]).\n",
+    {ok, LibMod, LibBeam} = spectra_test_compile:compile_module(LibCode),
+    {ok, AppMod, AppBeam} = spectra_test_compile:compile_module(AppCode),
+    LibFile = spectra_test_compile:temp_beam_path("rev_lib_missing_test"),
+    AppFile = spectra_test_compile:temp_beam_path("rev_app_missing_test"),
+    ok = file:write_file(LibFile, LibBeam),
+    ok = file:write_file(AppFile, AppBeam),
+    try
+        {module, LibMod} = code:load_binary(LibMod, LibFile, LibBeam),
+        {module, AppMod} = code:load_binary(AppMod, AppFile, AppBeam),
+        AppTI = spectra_abstract_code:types_in_module(AppMod),
+        #sp_remote_type{mfargs = {LibMod, wrap, [#sp_map{fields = [Field]}]}} =
+            spectra_type_info:get_type(AppTI, t, 0),
+        ?assertEqual(
+            {dynamic, {ok, #{<<"w">> => #{}}}, {ok, #{w => #{f => undefined}}}},
+            {
+                Field#literal_map_field.missing,
+                spectra:encode(json, AppMod, t, #{w => #{f => undefined}}, [pre_encoded]),
+                spectra:decode(json, AppMod, t, #{<<"w">> => #{}}, [pre_decoded])
+            }
+        )
+    after
+        code:purge(AppMod),
+        code:delete(AppMod),
+        code:purge(LibMod),
+        code:delete(LibMod),
+        file:delete(AppFile),
+        file:delete(LibFile)
+    end.
 
 static_missing_info_order_divergence_test() ->
     Mod = order_divergence_chain_mod,

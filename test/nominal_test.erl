@@ -85,13 +85,13 @@ simple_test() ->
                         name = id,
                         binary_name = <<"id">>,
                         type = #sp_user_type_ref{type_name = user_id, variables = [], arity = 0},
-                        missing = none
+                        missing = []
                     },
                     #sp_rec_field{
                         name = data,
                         binary_name = <<"data">>,
                         type = #sp_simple_type{type = term},
-                        missing = none
+                        missing = []
                     }
                 ],
             arity = 3,

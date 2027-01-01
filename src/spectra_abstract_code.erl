@@ -14,14 +14,16 @@
     apply_ref_meta/2,
     apply_ref_args/5,
     attach_type_doc/2,
-    validate_discriminator_config/1
+    validate_discriminator_config/1,
+    precompute_missing_info/1
 ]).
 -ignore_xref([
     types_in_module_path/1,
     apply_only/2,
     apply_field_aliases/2,
     apply_ref_meta/2,
-    attach_type_doc/2
+    attach_type_doc/2,
+    precompute_missing_info/1
 ]).
 
 -define(TYPE_INFO_FUNCTION, '__spectra_type_info__').
@@ -706,6 +708,14 @@ build_type_info(Module, IsBehaviour, NamedTypes) ->
     ),
     precompute_missing_info(TypeInfo).
 
+-doc """
+Precomputes static missing-value metadata for every field in `TypeInfo`.
+
+External libraries that build their own `type_info()` (such as Spectral) can
+call this after populating types and records to enable fast missing-value checks
+during JSON encode/decode. Fields left at the default `dynamic` remain correct
+and fall back to runtime traversal.
+""".
 -spec precompute_missing_info(spectra:type_info()) -> spectra:type_info().
 precompute_missing_info(TypeInfo) ->
     WithTypes = spectra_type_info:map_types(
@@ -716,61 +726,30 @@ precompute_missing_info(TypeInfo) ->
     ).
 
 -spec populate_missing(spectra:type_info(), spectra:sp_type()) -> spectra:sp_type().
-populate_missing(TypeInfo, #sp_map{fields = Fields} = Map) ->
-    Updated = [
-        case F of
-            #literal_map_field{val_type = VT} ->
-                F#literal_map_field{
-                    val_type = populate_missing(TypeInfo, VT),
-                    missing = spectra_type:static_missing_info(TypeInfo, VT)
-                };
-            #typed_map_field{key_type = KT, val_type = VT} ->
-                F#typed_map_field{
-                    key_type = populate_missing(TypeInfo, KT),
-                    val_type = populate_missing(TypeInfo, VT)
-                }
-        end
-     || F <- Fields
-    ],
-    Map#sp_map{fields = Updated};
-populate_missing(TypeInfo, #sp_rec{fields = Fields} = Rec) ->
-    Updated = [
-        F#sp_rec_field{
-            type = populate_missing(TypeInfo, T),
-            missing = spectra_type:static_missing_info(TypeInfo, T)
-        }
-     || #sp_rec_field{type = T} = F <- Fields
-    ],
-    Rec#sp_rec{fields = Updated};
-populate_missing(TypeInfo, #sp_union{types = Types} = Union) ->
-    Union#sp_union{types = [populate_missing(TypeInfo, T) || T <- Types]};
-populate_missing(TypeInfo, #sp_type_with_variables{type = Inner} = TWV) ->
-    TWV#sp_type_with_variables{type = populate_missing(TypeInfo, Inner)};
-populate_missing(TypeInfo, #sp_list{type = Elem} = List) ->
-    List#sp_list{type = populate_missing(TypeInfo, Elem)};
-populate_missing(TypeInfo, #sp_nonempty_list{type = Elem} = List) ->
-    List#sp_nonempty_list{type = populate_missing(TypeInfo, Elem)};
-populate_missing(TypeInfo, #sp_maybe_improper_list{elements = Elem, tail = Tail} = List) ->
-    List#sp_maybe_improper_list{
-        elements = populate_missing(TypeInfo, Elem),
-        tail = populate_missing(TypeInfo, Tail)
-    };
-populate_missing(TypeInfo, #sp_nonempty_improper_list{elements = Elem, tail = Tail} = List) ->
-    List#sp_nonempty_improper_list{
-        elements = populate_missing(TypeInfo, Elem),
-        tail = populate_missing(TypeInfo, Tail)
-    };
-populate_missing(TypeInfo, #sp_tuple{fields = Fields} = Tuple) when is_list(Fields) ->
-    Tuple#sp_tuple{fields = [populate_missing(TypeInfo, F) || F <- Fields]};
-populate_missing(TypeInfo, #sp_function{args = any, return = Return} = Func) ->
-    Func#sp_function{return = populate_missing(TypeInfo, Return)};
-populate_missing(TypeInfo, #sp_function{args = Args, return = Return} = Func) when is_list(Args) ->
-    Func#sp_function{
-        args = [populate_missing(TypeInfo, A) || A <- Args],
-        return = populate_missing(TypeInfo, Return)
-    };
-populate_missing(TypeInfo, Other) ->
-    map_subtypes(fun(T) -> populate_missing(TypeInfo, T) end, Other).
+%% Leave type arguments inside refs as `dynamic`: they may be bound in another module's context.
+populate_missing(_TypeInfo, #sp_remote_type{} = Ref) ->
+    Ref;
+populate_missing(_TypeInfo, #sp_user_type_ref{} = Ref) ->
+    Ref;
+populate_missing(TypeInfo, Type) ->
+    case map_subtypes(fun(T) -> populate_missing(TypeInfo, T) end, Type) of
+        #sp_map{fields = Fields} = Map ->
+            Map#sp_map{fields = [set_map_field_missing(TypeInfo, F) || F <- Fields]};
+        #sp_rec{fields = Fields} = Rec ->
+            Rec#sp_rec{fields = [set_rec_field_missing(TypeInfo, F) || F <- Fields]};
+        Other ->
+            Other
+    end.
+
+-spec set_map_field_missing(spectra:type_info(), spectra:map_field()) -> spectra:map_field().
+set_map_field_missing(TypeInfo, #literal_map_field{val_type = VT} = F) ->
+    F#literal_map_field{missing = spectra_type:static_missing_info(TypeInfo, VT)};
+set_map_field_missing(TypeInfo, #typed_map_field{val_type = VT} = F) ->
+    F#typed_map_field{missing = spectra_type:static_missing_info(TypeInfo, VT)}.
+
+-spec set_rec_field_missing(spectra:type_info(), #sp_rec_field{}) -> #sp_rec_field{}.
+set_rec_field_missing(TypeInfo, #sp_rec_field{type = T} = F) ->
+    F#sp_rec_field{missing = spectra_type:static_missing_info(TypeInfo, T)}.
 
 build_type_info_fold({{type, Name, Arity}, Type}, TypeInfo) ->
     TaggedType = spectra_type:update_meta(Type, #{name => {type, Name, Arity}}),
