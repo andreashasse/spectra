@@ -431,7 +431,9 @@ map_typed_field_to_json(
     | {error, [spectra:error()]}.
 map_typed_field_to_json_list(TypeInfo, KeyType, ValueType, LiteralBinaryNames, DataList, Config) ->
     Ctx = {TypeInfo, KeyType, ValueType, LiteralBinaryNames, Config},
-    map_typed_field_to_json_loop(DataList, Ctx, unknown, unknown, [], []).
+    map_typed_field_to_json_loop(DataList, Ctx, {unknown, unknown}, [], []).
+
+-type missing_cache() :: {unknown | boolean(), unknown | boolean()}.
 
 -type typed_map_encode_ctx() :: {
     spectra:type_info(),
@@ -444,20 +446,18 @@ map_typed_field_to_json_list(TypeInfo, KeyType, ValueType, LiteralBinaryNames, D
 -spec map_typed_field_to_json_loop(
     [{dynamic(), dynamic()}],
     typed_map_encode_ctx(),
-    unknown | boolean(),
-    unknown | boolean(),
+    missing_cache(),
     [{json:encode_value(), json:encode_value()}],
     [{dynamic(), dynamic()}]
 ) ->
     {ok, {[{json:encode_value(), json:encode_value()}], [{dynamic(), dynamic()}]}}
     | {error, [spectra:error()]}.
-map_typed_field_to_json_loop([], _Ctx, _Undef, _Nil, FieldsAcc, RemainingAcc) ->
+map_typed_field_to_json_loop([], _Ctx, _Cache, FieldsAcc, RemainingAcc) ->
     {ok, {FieldsAcc, RemainingAcc}};
 map_typed_field_to_json_loop(
     [{Key, Value} | Rest],
     {TypeInfo, KeyType, ValueType, LiteralBinaryNames, Config} = Ctx,
-    Undef,
-    Nil,
+    Cache,
     FieldsAcc,
     RemainingAcc
 ) ->
@@ -470,76 +470,57 @@ map_typed_field_to_json_loop(
                             message => <<"collides with literal field">>
                         })
                     ]};
-                false when Value =:= undefined ->
-                    Undef1 = cached_is_missing(Undef, TypeInfo, ValueType, undefined, Config),
-                    case Undef1 of
+                false when Value =:= undefined orelse Value =:= nil ->
+                    {IsMissing, NextCache} = check_typed_missing(
+                        Cache, TypeInfo, ValueType, Value, Config
+                    ),
+                    case IsMissing of
                         true ->
                             map_typed_field_to_json_loop(
                                 Rest,
                                 Ctx,
-                                true,
-                                Nil,
+                                NextCache,
                                 add_missing_field(KeyJson, FieldsAcc, Config),
                                 RemainingAcc
                             );
                         false ->
                             encode_typed_field_value(
-                                Rest, Ctx, false, Nil, Key, KeyJson, Value, FieldsAcc, RemainingAcc
-                            )
-                    end;
-                false when Value =:= nil ->
-                    Nil1 = cached_is_missing(Nil, TypeInfo, ValueType, nil, Config),
-                    case Nil1 of
-                        true ->
-                            map_typed_field_to_json_loop(
-                                Rest,
-                                Ctx,
-                                Undef,
-                                true,
-                                add_missing_field(KeyJson, FieldsAcc, Config),
-                                RemainingAcc
-                            );
-                        false ->
-                            encode_typed_field_value(
-                                Rest,
-                                Ctx,
-                                Undef,
-                                false,
-                                Key,
-                                KeyJson,
-                                Value,
-                                FieldsAcc,
-                                RemainingAcc
+                                Rest, Ctx, NextCache, Key, KeyJson, Value, FieldsAcc, RemainingAcc
                             )
                     end;
                 false ->
                     encode_typed_field_value(
-                        Rest, Ctx, Undef, Nil, Key, KeyJson, Value, FieldsAcc, RemainingAcc
+                        Rest, Ctx, Cache, Key, KeyJson, Value, FieldsAcc, RemainingAcc
                     )
             end;
         {error, _Errs} ->
             map_typed_field_to_json_loop(
-                Rest, Ctx, Undef, Nil, FieldsAcc, [{Key, Value} | RemainingAcc]
+                Rest, Ctx, Cache, FieldsAcc, [{Key, Value} | RemainingAcc]
             )
     end.
 
--spec cached_is_missing(
-    unknown | boolean(),
+-spec check_typed_missing(
+    missing_cache(),
     spectra:type_info(),
     spectra:sp_type(),
     spectra:missing_value(),
     spectra:sp_config()
-) -> boolean().
-cached_is_missing(unknown, TypeInfo, ValueType, Value, Config) ->
-    spectra_type:is_missing_value(TypeInfo, ValueType, Value, Config);
-cached_is_missing(Known, _TypeInfo, _ValueType, _Value, _Config) ->
-    Known.
+) -> {boolean(), missing_cache()}.
+check_typed_missing({unknown, Nil}, TypeInfo, ValueType, undefined, Config) ->
+    IsMissing = spectra_type:is_missing_value(TypeInfo, ValueType, undefined, Config),
+    {IsMissing, {IsMissing, Nil}};
+check_typed_missing({Undef, _Nil} = Cache, _TypeInfo, _ValueType, undefined, _Config) ->
+    {Undef, Cache};
+check_typed_missing({Undef, unknown}, TypeInfo, ValueType, nil, Config) ->
+    IsMissing = spectra_type:is_missing_value(TypeInfo, ValueType, nil, Config),
+    {IsMissing, {Undef, IsMissing}};
+check_typed_missing({_Undef, Nil} = Cache, _TypeInfo, _ValueType, nil, _Config) ->
+    {Nil, Cache}.
 
 -spec encode_typed_field_value(
     [{dynamic(), dynamic()}],
     typed_map_encode_ctx(),
-    unknown | boolean(),
-    unknown | boolean(),
+    missing_cache(),
     dynamic(),
     json:encode_value(),
     dynamic(),
@@ -551,8 +532,7 @@ cached_is_missing(Known, _TypeInfo, _ValueType, _Value, _Config) ->
 encode_typed_field_value(
     Rest,
     {TypeInfo, _KeyType, ValueType, _LiteralBinaryNames, Config} = Ctx,
-    Undef,
-    Nil,
+    Cache,
     Key,
     KeyJson,
     Value,
@@ -562,7 +542,7 @@ encode_typed_field_value(
     case to_json(TypeInfo, ValueType, Value, Config) of
         {ok, ValueJson} ->
             map_typed_field_to_json_loop(
-                Rest, Ctx, Undef, Nil, [{KeyJson, ValueJson} | FieldsAcc], RemainingAcc
+                Rest, Ctx, Cache, [{KeyJson, ValueJson} | FieldsAcc], RemainingAcc
             );
         {error, Errs} ->
             Errs2 = lists:map(

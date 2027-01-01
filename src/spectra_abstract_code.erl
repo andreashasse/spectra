@@ -769,14 +769,8 @@ populate_missing(TypeInfo, #sp_function{args = Args, return = Return} = Func) wh
         args = [populate_missing(TypeInfo, A) || A <- Args],
         return = populate_missing(TypeInfo, Return)
     };
-populate_missing(TypeInfo, #sp_remote_type{mfargs = {Mod, Name, Args}} = Remote) ->
-    Remote#sp_remote_type{mfargs = {Mod, Name, [populate_missing(TypeInfo, A) || A <- Args]}};
-populate_missing(TypeInfo, #sp_user_type_ref{variables = Vars} = Ref) ->
-    Ref#sp_user_type_ref{variables = [populate_missing(TypeInfo, V) || V <- Vars]};
-populate_missing(TypeInfo, #sp_rec_ref{field_types = FieldTypes} = RecRef) ->
-    RecRef#sp_rec_ref{field_types = [{N, populate_missing(TypeInfo, T)} || {N, T} <- FieldTypes]};
-populate_missing(_TypeInfo, Other) ->
-    Other.
+populate_missing(TypeInfo, Other) ->
+    map_subtypes(fun(T) -> populate_missing(TypeInfo, T) end, Other).
 
 build_type_info_fold({{type, Name, Arity}, Type}, TypeInfo) ->
     TaggedType = spectra_type:update_meta(Type, #{name => {type, Name, Arity}}),
