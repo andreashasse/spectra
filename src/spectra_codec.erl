@@ -2,7 +2,7 @@
 
 -include("../include/spectra_internal.hrl").
 
--doc """
+-moduledoc """
 Behaviour for custom codecs that extend spectra's encoding, decoding, and
 schema generation for specific types and formats.
 
@@ -35,12 +35,9 @@ user-defined generic arguments that might be defined locally in that module.
 invoked. For generic types this is the reference node — `#sp_user_type_ref{}`
 or `#sp_remote_type{}` — and it carries the **concrete type-variable bindings**
 of that specific instantiation. Use `spectra_type:type_args/1` to extract them.
-Values supplied via `-spectra(#{type_parameters => ...})` are **not** propagated
-onto reference nodes (`#sp_user_type_ref{}` / `#sp_remote_type{}`), so
-`spectra_type:parameters/1` on `TargetType` returns `undefined` during
-mid-traversal dispatch. It is only reliable when `TargetType` is the resolved
-type definition (i.e. the codec is invoked from the `spectra:encode/decode/schema`
-entry points directly).
+`spectra_type:parameters(TargetType)` returns the `type_parameters` of the node
+that the codec was called with. An annotated alias passes its own value. A plain
+reference gives `undefined`, so look up the type definition to get its value.
 
 For a type written as `dict:dict(binary(), integer())` the codec receives the
 `#sp_remote_type{}` node and can extract `[BinaryType, IntegerType]` to

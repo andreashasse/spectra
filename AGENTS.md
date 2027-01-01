@@ -16,9 +16,9 @@ Spectra is a type-safe data validation library for Erlang inspired by Pydantic. 
   * Deserialize data
   * Generate schemas
 - Supports multiple formats including:
-  * JSON
-  * OpenAPI Spec
-  * DynamoDB's JSON flavor
+  * JSON (and JSON Schema)
+  * OpenAPI 3.1 Spec
+  * `string` and `binary_string`
 
 ## Commands
 

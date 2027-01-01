@@ -115,6 +115,8 @@ spectra:decode(binary_string, ?MODULE, page, <<"5">>).
 %% => {ok, 5}
 ```
 
+They also enforce `type_parameters` string constraints (`min_length`, `max_length`, `pattern`).
+
 ### Schema API
 
 ```erlang
@@ -154,35 +156,35 @@ Implement the `spectra_codec` behaviour in your module. Codec callbacks receive 
 -module(my_geo_codec).
 -behaviour(spectra_codec).
 
--export([encode/7, decode/7, schema/6]).
+-export([encode/6, decode/6, schema/5]).
 
 %% point() is an opaque type: {X, Y} tuple serialised as a JSON [X, Y] array.
 -type point() :: {float(), float()}.
 -export_type([point/0]).
 
-encode(json, _Mod, {type, point, 0}, {X, Y}, _SpType, _Params, _Config) when is_number(X), is_number(Y) ->
+encode(json, _CallerTypeInfo, {type, point, 0}, _TargetType, {X, Y}, _Config) when is_number(X), is_number(Y) ->
     {ok, [X, Y]};
-encode(_Format, _Mod, {type, point, 0}, Data, _SpType, _Params, _Config) ->
+encode(json, _CallerTypeInfo, {type, point, 0}, _TargetType, Data, _Config) ->
     {error, [sp_error:type_mismatch({type, point, 0}, Data)]};
-encode(_Format, _Mod, _TypeRef, _Data, _SpType, _Params, _Config) ->
+encode(_Format, _CallerTypeInfo, _TargetTypeRef, _TargetType, _Data, _Config) ->
     continue.
 
-decode(json, _Mod, {type, point, 0}, [X, Y], _SpType, _Params, _Config) when is_number(X), is_number(Y) ->
+decode(json, _CallerTypeInfo, {type, point, 0}, _TargetType, [X, Y], _Config) when is_number(X), is_number(Y) ->
     {ok, {X, Y}};
-decode(_Format, _Mod, {type, point, 0}, Data, _SpType, _Params, _Config) ->
+decode(json, _CallerTypeInfo, {type, point, 0}, _TargetType, Data, _Config) ->
     {error, [sp_error:type_mismatch({type, point, 0}, Data)]};
-decode(_Format, _Mod, _TypeRef, _Input, _SpType, _Params, _Config) ->
+decode(_Format, _CallerTypeInfo, _TargetTypeRef, _TargetType, _Input, _Config) ->
     continue.
 
-schema(json_schema, _Mod, {type, point, 0}, _SpType, _Params, _Config) ->
+schema(json_schema, _CallerTypeInfo, {type, point, 0}, _TargetType, _Config) ->
     #{type => <<"array">>, items => #{type => <<"number">>}, minItems => 2, maxItems => 2};
-schema(_Format, _Mod, _TypeRef, _SpType, _Params, _Config) ->
+schema(_Format, _CallerTypeInfo, _TargetTypeRef, _TargetType, _Config) ->
     continue.
 ```
 
 For types your codec owns, return `{error, [sp_error:type_mismatch(TypeRef, Data)]}` when the data does not match — this allows spectra to correctly handle union types like `point() | undefined` by trying the next alternative instead of crashing on structural encoding of an opaque type.
 
-The `schema/6` callback is optional — you do not need to export it if you only support formats that don't have a schema.
+The `schema/5` callback is optional — you do not need to export it if you only support formats that don't have a schema. However, generating a JSON Schema (including literal-union enum checks) for a type whose codec omits `schema/5` raises `{schema_not_implemented, Codec, TypeRef}`.
 
 ### Types in the Same Module (No Configuration)
 
@@ -207,9 +209,9 @@ The key is a `spectra:codec_key()` — a `{Module, TypeRef}` tuple identifying t
 
 Alternatively, if the other module itself implements `-behaviour(spectra_codec)`, spectra automatically uses it as the codec for all types defined in that module — no app environment entry is required. This applies to third-party modules that have adopted the `spectra_codec` behaviour themselves.
 
-### The SpType Argument
+### The `TargetType` Argument
 
-The `SpType` argument (5th position) is the instantiation node from the traversal. For generic types (`#sp_user_type_ref{}` / `#sp_remote_type{}`), this node carries the **concrete type-variable bindings**. Call `spectra_type:type_args/1` to extract them. For a field typed as `dict:dict(binary(), integer())` the codec receives the remote-type node and can extract `[BinaryType, IntegerType]` to recursively encode/decode keys and values.
+The `TargetType` argument (4th position) is the type node from the traversal at the point where the codec was invoked. For generic types (`#sp_user_type_ref{}` / `#sp_remote_type{}`), call `spectra_type:type_args/1` to extract the concrete type-variable bindings (on direct top-level calls it returns `[]`). For how `spectra_type:parameters/1` behaves on reference nodes, see [`spectra_codec`](src/spectra_codec.erl).
 
 See [`spectra_dict_codec`](src/spectra_dict_codec.erl) for a complete example of a codec that uses `spectra_type:type_args/1` to handle a parameterised type.
 
@@ -219,7 +221,7 @@ Spectra ships with opt-in codecs for common OTP types. None are active by defaul
 
 ### spectra_dict_codec
 
-Encodes `dict:dict(Key, Value)` as a JSON object. Keys must encode to binary strings when encoding to JSON. `Key` and `Value` types are resolved from the type-variable bindings at each usage site.
+Encodes `dict:dict(Key, Value)` as a JSON object. Keys must encode to binary strings when encoding to JSON. `Key` and `Value` types are resolved from the type-variable bindings at each usage site. Non-dict values return a `type_mismatch` error on encode, and value encode/decode errors preserve key paths in `#sp_error.location`.
 
 ```erlang
 {spectra, [
@@ -234,9 +236,9 @@ Encodes `dict:dict(Key, Value)` as a JSON object. Keys must encode to binary str
 
 D = dict:from_list([{<<"hello">>, 3}, {<<"world">>, 1}]),
 {ok, Json} = spectra:encode(json, my_module, word_counts, D).
-%% => {ok, <<"{\"hello\":3,\"world\":1}">>}
+%% iolist_to_binary(Json) => <<"{\"hello\":3,\"world\":1}">>
 
-{ok, D2} = spectra:decode(json, my_module, word_counts, Json).
+{ok, D2} = spectra:decode(json, my_module, word_counts, iolist_to_binary(Json)).
 ```
 
 ### spectra_calendar_codec
@@ -264,12 +266,12 @@ Encodes `calendar:datetime()` and `calendar:date()` as ISO 8601 strings. Registe
 
 {ok, Json} = spectra:encode(json, my_module, event,
     #{title => <<"Party">>, at => {{2024, 1, 15}, {18, 30, 0}}}).
-%% => {ok, <<"{\"title\":\"Party\",\"at\":\"2024-01-15T18:30:00Z\"}">>}
+%% iolist_to_binary(Json) => <<"{\"title\":\"Party\",\"at\":\"2024-01-15T18:30:00Z\"}">>
 ```
 
 ## Type Parameters
 
-The `-spectra()` attribute accepts a `type_parameters` key that serves two purposes: it is passed as `Params` to codec callbacks, and for built-in string/binary types it enables structural constraints — no custom codec required.
+The `-spectra()` attribute accepts a `type_parameters` key that serves two purposes: it is stored in the type's metadata for codecs (see [`spectra_codec`](src/spectra_codec.erl)), and for built-in string/binary types it enables structural constraints — no custom codec required.
 
 ### String and Binary Constraints
 
@@ -295,36 +297,37 @@ The `pattern` constraint uses PCRE-style syntax and enables `unicode` and `ucp` 
 Decoding enforces the constraints and returns a validation error on failure:
 
 ```erlang
-spectra:decode(json, my_module, username, <<"x">>).
+spectra:decode(json, my_module, username, <<"\"x\"">>).
 %% => {error, [#sp_error{...}]}   %% too short
 
-spectra:decode(json, my_module, username, <<"alice">>).
+spectra:decode(json, my_module, username, <<"\"alice\"">>).
 %% => {ok, <<"alice">>}
 ```
 
 The generated JSON Schema reflects the constraints:
 
 ```erlang
-spectra:schema(json_schema, my_module, slug).
-%% => #{type => <<"string">>, pattern => <<"^[a-z0-9_]+$">>, format => <<"hostname">>}
+spectra:schema(json_schema, my_module, slug, [pre_encoded]).
+%% => #{'$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
+%%      type => <<"string">>, pattern => <<"^[a-z0-9_]+$">>, format => <<"hostname">>}
 ```
 
-Encoding (`to_json`) also validates constraints — an error is returned if the Erlang value violates `min_length`, `max_length`, or `pattern`.
+Encoding (`to_json`) also validates constraints — an error is returned if the Erlang value violates `min_length`, `max_length`, or `pattern`. Both `binary()` and `nonempty_binary()` also validate UTF-8 encoding.
 
 `nonempty_binary()` and `nonempty_string()` already imply `minLength: 1` in the schema; a `min_length` parameter overrides this baseline value.
 
-Constraints are also preserved when the type body is a remote alias that resolves to a string/binary type — for example, Elixir's `String.t()`:
+Constraints are preserved across both local and remote type aliases that resolve to a string/binary type (across JSON, `binary_string`, `string`, and JSON Schema) — for example, Elixir's `String.t()`:
 
 ```erlang
 -spectra(#{type_parameters => #{min_length => 1, max_length => 255}}).
 -type name() :: 'Elixir.String':t().
 ```
 
-Unknown keys in the `type_parameters` map crash with `{invalid_string_constraint, Key, Value}`.
+Unknown keys in the `type_parameters` map crash with `{invalid_string_constraint, Key, Value}`, and non-map `type_parameters` on a string/binary type (when no codec handles it) crash with `{invalid_string_constraints, Params}`.
 
 ### Codec Configuration
 
-The `type_parameters` value is passed as `Params` (the 6th argument) to `encode/7`, `decode/7`, and `schema/6`. This lets you reuse a single codec across multiple types that differ only by configuration.
+Read `type_parameters` with `spectra_type:parameters/1` inside `encode/6`, `decode/6`, and `schema/5` to reuse a single codec across multiple types that differ only by configuration.
 
 For example, a prefixed-ID codec where each type carries its own expected prefix:
 
@@ -332,10 +335,9 @@ For example, a prefixed-ID codec where each type carries its own expected prefix
 -module(prefixed_id_codec).
 -behaviour(spectra_codec).
 
--export([encode/7, decode/7, schema/6]).
+-export([encode/6, decode/6, schema/5]).
 
-%% Only user_id() and org_id() are defined in this module, so spectra will only
-%% ever call this codec for those two types — no continue clause needed.
+%% Spectra calls this codec only for types defined in this module.
 %% The Erlang value is the raw ID (without prefix); the wire format includes the prefix.
 
 -spectra(#{type_parameters => <<"user:">>}).
@@ -346,42 +348,58 @@ For example, a prefixed-ID codec where each type carries its own expected prefix
 
 -export_type([user_id/0, org_id/0]).
 
-%% Strips the prefix on decode, re-attaches it on encode.
-decode(json, ?MODULE, TypeRef, Data, _SpType, Prefix, _Config) when is_binary(Data), is_binary(Prefix) ->
+decode(json, _CallerTypeInfo, TypeRef, TargetType, Data, Config) when is_binary(Data) ->
+    Prefix = prefix(TypeRef, TargetType, Config),
     PrefixLen = byte_size(Prefix),
     case Data of
         <<Prefix:PrefixLen/binary, Rest/binary>> -> {ok, Rest};
         _ -> {error, [sp_error:type_mismatch(TypeRef, Data)]}
     end;
-decode(json, ?MODULE, TypeRef, Data, _SpType, _Prefix, _Config) ->
-    {error, [sp_error:type_mismatch(TypeRef, Data)]}.
+decode(json, _CallerTypeInfo, TypeRef, _TargetType, Data, _Config) ->
+    {error, [sp_error:type_mismatch(TypeRef, Data)]};
+decode(_Format, _CallerTypeInfo, _TypeRef, _TargetType, _Data, _Config) ->
+    continue.
 
-encode(json, ?MODULE, _TypeRef, Data, _SpType, Prefix, _Config) when is_binary(Data), is_binary(Prefix) ->
+encode(json, _CallerTypeInfo, TypeRef, TargetType, Data, Config) when is_binary(Data) ->
+    Prefix = prefix(TypeRef, TargetType, Config),
     {ok, <<Prefix/binary, Data/binary>>};
-encode(json, ?MODULE, TypeRef, Data, _SpType, _Prefix, _Config) ->
-    {error, [sp_error:type_mismatch(TypeRef, Data)]}.
+encode(json, _CallerTypeInfo, TypeRef, _TargetType, Data, _Config) ->
+    {error, [sp_error:type_mismatch(TypeRef, Data)]};
+encode(_Format, _CallerTypeInfo, _TypeRef, _TargetType, _Data, _Config) ->
+    continue.
 
-schema(json_schema, ?MODULE, _TypeRef, _SpType, Prefix, _Config) when is_binary(Prefix) ->
-    #{type => <<"string">>, pattern => <<"^", Prefix/binary>>}.
+schema(json_schema, _CallerTypeInfo, TypeRef, TargetType, Config) ->
+    Prefix = prefix(TypeRef, TargetType, Config),
+    #{type => <<"string">>, pattern => <<"^", Prefix/binary>>};
+schema(_Format, _CallerTypeInfo, _TypeRef, _TargetType, _Config) ->
+    continue.
+
+prefix({type, Name, Arity}, TargetType, Config) ->
+    case spectra_type:parameters(TargetType) of
+        Prefix when is_binary(Prefix) ->
+            Prefix;
+        undefined ->
+            TypeInfo = spectra_module_types:get(?MODULE, Config),
+            spectra_type:parameters(spectra_type_info:get_type(TypeInfo, Name, Arity))
+    end.
 ```
 
 ```erlang
-spectra:decode(json, prefixed_id_codec, user_id, <<"user:abc123">>).
+spectra:decode(json, prefixed_id_codec, user_id, <<"\"user:abc123\"">>).
 %% => {ok, <<"abc123">>}
 
-spectra:decode(json, prefixed_id_codec, user_id, <<"org:abc123">>).
+spectra:decode(json, prefixed_id_codec, user_id, <<"\"org:abc123\"">>).
 %% => {error, [#sp_error{...}]}
 
 spectra:encode(json, prefixed_id_codec, user_id, <<"abc123">>).
-%% => {ok, <<"user:abc123">>}
+%% => {ok, <<"\"user:abc123\"">>}   %% iodata; pass [pre_encoded] for <<"user:abc123">>
 
-spectra:schema(json_schema, prefixed_id_codec, org_id).
-%% => #{type => <<"string">>, pattern => <<"^org:">>}
+spectra:schema(json_schema, prefixed_id_codec, org_id, [pre_encoded]).
+%% => #{'$schema' => <<"https://json-schema.org/draft/2020-12/schema">>,
+%%      type => <<"string">>, pattern => <<"^org:">>}
 ```
 
-When `type_parameters` is not set on a type, the codec receives `undefined` as `Params`.
-
-Parameters belong to the **type definition**, not the usage site. If `user_id()` is referenced from another module, the parameters always come from the module where `user_id()` is defined. There is no way to override them at the call site — which means the same prefix is enforced wherever the type is used.
+See [`spectra_codec`](src/spectra_codec.erl) for how `spectra_type:parameters/1` behaves on annotated aliases and plain references.
 
 ## Documentation and Examples in Schemas
 
@@ -396,7 +414,7 @@ The `-spectra()` attribute annotates types, records, and function specs with met
 | `deprecated` | `boolean()` | Marks the type as deprecated |
 | `examples` | `[term()]` | Example values (use tuple syntax for records) |
 | `examples_function` | `{module(), atom(), [term()]}` | MFA returning example values — avoids tuple syntax for records |
-| `type_parameters` | `term()` | Passed to codec callbacks; also enables string/binary constraints (see [Type Parameters](#type-parameters)) |
+| `type_parameters` | `term()` | Stored in type metadata (readable via `spectra_type:parameters/1`); also enables string/binary constraints (see [Type Parameters](#type-parameters)) |
 | `field_aliases` | `#{atom() \| integer() => binary()}` | Map Erlang field names to different JSON key names (see [Field Aliases with `field_aliases`](#field-aliases-with-field_aliases)) |
 | `field_case` | `none \| camel` | Convert atom field names from snake_case to camelCase (see [Field Naming Policy with `field_case`](#field-naming-policy-with-field_case)) |
 | `only` | `[atom()]` | Restrict encoding, decoding, and schema to the listed field names (see [Field Filtering with `only`](#field-filtering-with-only)) |
@@ -410,6 +428,7 @@ The `-spectra()` attribute annotates types, records, and function specs with met
 | `summary` | `binary()` | Short one-line summary |
 | `description` | `binary()` | Longer description |
 | `deprecated` | `boolean()` | Marks the function as deprecated |
+| `tags` | `[binary()]` | Tags for grouping the operation in OpenAPI |
 
 Note that types use `title` while function specs use `summary` — there is no `title` for functions, and no `summary` for types.
 
@@ -479,7 +498,7 @@ When a type alias and the type it resolves to annotate the same key, the
 annotation written nearest the use site wins; keys only one of them sets are
 kept from both.
 
-Three positions do not carry the annotation:
+Two positions do not carry the annotation:
 
 - A union whose members all resolve to literals collapses into a single `enum`
   schema, so an annotation on a member type of such a union is dropped. There
@@ -490,14 +509,15 @@ Three positions do not carry the annotation:
   type appears, including when schema generation starts from it. An annotation
   on a plain type that *aliases* a codec-handled type is kept, and is merged
   over the schema the codec produced.
-- A parameterized type, such as `-type box(T) :: #{v := T}`, loses its
-  annotation when it is instantiated. This is a known gap rather than a
-  deliberate limit.
 
 Because the annotation now reaches every position a type appears in, `examples`
 are validated and converted at each of them, and an `examples_function` is
 called once per position. An example that does not encode as its own type
-raises `{invalid_example, ...}` from schema generation.
+raises `{invalid_example, ...}` from schema generation. On a narrowed record
+alias (such as `#user{status :: active}`), inherited `examples` and
+`examples_function` entries from the base record are filtered to those matching
+the overridden field types (omitting `examples` if none match), while an
+alias's own examples still validate strictly.
 
 ## Field Filtering with `only`
 
@@ -662,7 +682,7 @@ spectra_openapi:to_openapi(Metadata, Endpoints, Webhooks, Options) ->
     {ok, json:encode_value() | iodata()} | {error, [spectra:error()]}.
 ```
 
-The `Options` list is passed to `spectra:encode/5` and controls the output format via the `pre_encoded` option:
+The `Options` list has type `spectra_openapi:openapi_option()` (`pre_encoded | {pre_encoded, boolean()}`). `unknown_fields` follows the application setting rather than a per-call option:
 
 | Options | Return value on success |
 |---------|------------------------|
@@ -700,12 +720,12 @@ The `ParameterSpec` map in `with_parameter/3` supports the following fields:
 - `name` — parameter name (binary, required)
 - `in` — parameter location: `path | query | header | cookie` (required)
 - `required` — whether the parameter is required (boolean, required)
-- `schema` — type reference or direct type (`spectra:sp_type_or_ref()`, required)
+- `schema` — type reference or direct type (`atom() | spectra:sp_type_or_ref()`, required)
 
-For both `with_request_body` and `with_parameter`, `description` and `deprecated` are sourced automatically from the `-spectra()` annotation on the schema type. There is no parameter for overriding them at the call site — annotate the type instead:
+For `with_request_body`, `description` is sourced automatically from the `-spectra()` annotation on the schema type. For `with_parameter` and `response_with_header`, both `description` and `deprecated` are sourced automatically from the `-spectra()` annotation. There is no parameter for overriding them at the call site — annotate the type instead:
 
 ```erlang
--spectra(#{description => <<"User to create">>, deprecated => false}).
+-spectra(#{description => <<"User to create">>}).
 -type create_user_request() :: #create_user_request{}.
 ```
 
@@ -795,7 +815,7 @@ BadSourceJson = <<"[{\"number\":\"+1-555-123-4567\",\"verified\":{\"source\":\"a
 
 `#sp_error{}` contains:
 
-- `location` — list of field names / list indices / binary keys (for typed maps and `unknown_field` errors) tracing the path from the root to the failing value, e.g. `[contacts, 0, verified, source]`
+- `location` — list of field names / 1-based list indices / binary keys (for typed maps and `unknown_field` errors) tracing the path from the root to the failing value, e.g. `[contacts, 1, verified, source]`
 - `type` — one of:
   - `type_mismatch` — value did not match the expected type; for a union of only literals (an enum such as `red | green | blue`) `ctx` also has `allowed_values`
   - `missing_data` — a required field was absent
@@ -919,11 +939,23 @@ The behavior depends on whether fields are mandatory (`:=`) or optional (`=>`):
 
 **Note on record and struct fields**: Erlang record fields and Elixir struct fields behave the same as mandatory map fields (`:=`). When a field is missing from JSON, it will be filled with `undefined` or `nil` if the field type includes that literal. For example, a record field `email :: binary() | undefined` will decode `{}` to a record with `email = undefined`.
 
-**Note**: If a union type includes both `undefined` and `nil` (e.g., `integer() | undefined | nil`), the selection of which missing value to use depends on the order they appear in the type definition. The last one encountered will be used. For predictable behavior, include only one missing value literal in your type definitions. The `nil` atom is primarily for Elixir interoperability.
+**Note**: Use only one of `undefined` and `nil` in a union. With both, an absent field and an explicit `null` can decode to different values.
+
+### Literal Values
+
+- Literal `true` and `false` encode as JSON booleans (`true` / `false`) and reject quoted strings (`"true"`, `"false"`) in value position on decode. Integer literals, `nil`, `undefined`, and `[]` likewise reject quoted strings in value position.
+- In standalone JSON Schemas, single `true` / `false` literals emit `{"enum": [true]}` / `{"enum": [false]}`, while `true | false` emits `{"type": "boolean", "enum": [true, false]}`.
+- Typed atom/boolean literal map keys (such as `#{true | false => binary()}` or `#{nil | active => binary()}`) match their JSON string key forms and emit string `enum` values under `propertyNames`. Integer literal keys in typed maps decode from their string key forms, but raise `{type_not_supported, Field}` in JSON Schema generation.
+
+### Recursive Types
+
+Recursive types work in JSON Schema and OpenAPI. They are placed in `$defs` or `components/schemas` and referenced with `$ref`. Two forms raise `{type_not_supported, Type}`: types whose arguments grow on each step (`grow(T) :: #{n => grow([T])}`), and aliases that only point to each other (`a() :: b()`, `b() :: a()`).
 
 ### Maps with Typed and Literal Fields
 
 When a map has both typed fields (e.g., `binary() => integer()`) and exact literal fields (`:=`), the literal fields take precedence for their specific keys. For predictable behavior, use exact fields (`:=`) for literal values.
+
+When decoding JSON into a map with an atom key type (such as `#{atom() => V}`), the reserved keys `__struct__`, `__exception__`, and `__meta__` are rejected with a `type_mismatch` whose `message` is `<<"reserved key">>`.
 
 ### Decoding `float()`
 
@@ -969,12 +1001,14 @@ Char is currently handled as integer, which is probably not what you want. Try t
 
 ### Unsupported Types
 
-Each format supports a subset of Erlang types. For JSON serialization and schema, the following are not supported:
-- `maybe_improper_list()` - Currently returns an error
+Each format supports a subset of Erlang types. For JSON serialization and schema, the following raise `{type_not_supported, Type}`:
+- `maybe_improper_list()`, `nonempty_maybe_improper_list()`, `nonempty_improper_list()`
 - `pid()`, `port()`, `reference()` - Cannot be serialized to JSON
 - `tuple()`, `bitstring()`, `nonempty_bitstring()` - Not JSON-compatible
 - Function types - Cannot be serialized
-- Maps with a required `'__struct__'` key that is not one struct name, such as Elixir's `struct()` - Decoding never takes a struct name from the JSON, so it cannot give a value of the type. An optional `'__struct__'` key is left out of the JSON and the schema
+- Maps with a required `'__struct__'` key that is not one struct name, such as Elixir's `struct()` - Decoding never takes a struct name from the JSON, so it cannot give a value of the type. An optional `'__struct__'` key is left out of the JSON and the schema, and decoding rejects `'__struct__'` in JSON with a `<<"reserved key">>` type mismatch
+
+The `binary_string` and `string` formats also raise `{type_not_supported, Type}` for composite types (maps, records, lists, tuples, functions, and improper lists).
 
 It would be interesting to add support for key value lists, but as it isn't a native type in erlang, I haven't gotten around to it yet.
 
@@ -1013,7 +1047,7 @@ You can configure spectra behavior using application environment variables:
 - **Default**: `local`
 - **Description**: Controls caching of extracted type information for modules.
   - `persistent` — stores type info in `persistent_term`, shared across all processes. Fastest for read-heavy workloads. Writes are expensive and trigger a global GC scan.
-  - `local` — stores type info in the calling process's dictionary for the duration of a single `spectra:decode/encode/schema` call. Automatically cleared on return. Useful for request-scoped caching without the global write cost of `persistent_term`.
+  - `local` — stores type info in the calling process's dictionary for the duration of a single `spectra:decode/encode/schema` call (nested/re-entrant calls reuse the active cache and only the outermost call clears it). Useful for request-scoped caching without the global write cost of `persistent_term`.
   - `none` — no caching; type info is always re-extracted from BEAM debug info.
 - **Note**: With `persistent`, cached type info remains until you explicitly clear it with `spectra_module_types:clear/1`. With `local`, the cache only exists for a single `spectra:decode/encode/schema` call and is automatically cleared when that call returns, so type changes are picked up on the next call.
 - **Recommendation**: Use `persistent` in production systems where no hot code reloading is done. Use `local` when you want per-call caching without affecting other processes.

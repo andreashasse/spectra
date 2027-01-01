@@ -26,7 +26,7 @@ tracks whether the owning module implements the `spectra_codec` behaviour.
 -type type_key() :: {Name :: atom(), Arity :: arity()}.
 -type function_key() :: {Name :: atom(), Arity :: arity()}.
 
--doc "Creates a fresh `type_info()` for `Module`. `ImplementsCodec` is `true` when the module exports `encode/5`, `decode/5` and is therefore its own codec.".
+-doc "Creates a fresh `type_info()` for `Module`. `ImplementsCodec` is `true` when the module declares `-behaviour(spectra_codec)` or `-behaviour('Elixir.Spectral.Codec')` (also accepting `-behavior(...)`) and is therefore its own codec.".
 -spec new(module(), ImplementsCodec :: boolean()) -> type_info().
 new(Module, ImplementsCodec) ->
     #type_info{module = Module, implements_codec = ImplementsCodec}.

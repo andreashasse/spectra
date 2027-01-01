@@ -1,10 +1,12 @@
 -module(spectra_dict_codec).
 
--doc """
+-moduledoc """
 Built-in codec for `dict:dict(Key, Value)`.
 
 Encodes a dict as a JSON object and decodes a JSON object back into a dict.
-Keys must encode to binary strings when encoding to JSON.
+Keys must encode to binary strings when encoding to JSON. Non-dict values
+return a `type_mismatch` error on encode, and value encode/decode errors
+preserve key paths in `#sp_error.location`.
 
 The concrete `Key` and `Value` types are extracted from the `sp_type()` node via
 `spectra_type:type_args/1`, so this codec works for any instantiation such as
@@ -29,9 +31,9 @@ Add to the application environment before encoding or decoding:
 
 D = dict:from_list([{<<"hello">>, 3}, {<<"world">>, 1}]),
 {ok, Json} = spectra:encode(json, my_module, word_counts, D).
-%% => {ok, <<"{\"hello\":3,\"world\":1}">>}
+%% iolist_to_binary(Json) => <<"{\"hello\":3,\"world\":1}">>
 
-{ok, D2} = spectra:decode(json, my_module, word_counts, Json).
+{ok, D2} = spectra:decode(json, my_module, word_counts, iolist_to_binary(Json)).
 ```
 """.
 

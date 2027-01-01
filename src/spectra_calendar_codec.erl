@@ -1,6 +1,6 @@
 -module(spectra_calendar_codec).
 
--doc """
+-moduledoc """
 Built-in codec for `calendar:datetime()` and `calendar:date()`.
 
 Serialises to ISO 8601 strings and parses them back:
@@ -8,8 +8,9 @@ Serialises to ISO 8601 strings and parses them back:
 - `calendar:date()` ↔ `"YYYY-MM-DD"` (e.g. `"2024-01-15"`)
 
 `calendar:datetime()` carries no timezone information — values are treated as
-UTC. Encoding always appends `Z`; decoding requires the `Z` suffix and rejects
-any other offset (e.g. `+01:00`).
+UTC. Encoding validates dates, times, and `0..9999` year bounds and always
+appends `Z`; decoding requires ASCII digits (rejecting leading `+`/`-` signs)
+and the `Z` suffix, rejecting any other offset (e.g. `+01:00`).
 
 If you need full timezone support, use a dedicated datetime library (e.g.
 [`qdate`](https://hex.pm/packages/qdate) or
@@ -39,9 +40,9 @@ independent.
 
 DT = {{2024, 1, 15}, {10, 30, 0}},
 {ok, Encoded} = spectra:encode(json, my_module, meeting, #{title => <<"Standup">>, at => DT}).
-%% => {ok, <<"{\"title\":\"Standup\",\"at\":\"2024-01-15T10:30:00Z\"}">>}
+%% iolist_to_binary(Encoded) => <<"{\"title\":\"Standup\",\"at\":\"2024-01-15T10:30:00Z\"}">>
 
-{ok, Decoded} = spectra:decode(json, my_module, meeting, Encoded).
+{ok, Decoded} = spectra:decode(json, my_module, meeting, iolist_to_binary(Encoded)).
 %% => {ok, #{title => <<"Standup">>, at => {{2024,1,15},{10,30,0}}}}
 ```
 """.
