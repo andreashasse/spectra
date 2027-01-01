@@ -398,6 +398,7 @@ The `-spectra()` attribute annotates types, records, and function specs with met
 | `examples_function` | `{module(), atom(), [term()]}` | MFA returning example values — avoids tuple syntax for records |
 | `type_parameters` | `term()` | Passed to codec callbacks; also enables string/binary constraints (see [Type Parameters](#type-parameters)) |
 | `field_aliases` | `#{atom() \| integer() => binary()}` | Map Erlang field names to different JSON key names (see [Field Aliases with `field_aliases`](#field-aliases-with-field_aliases)) |
+| `field_case` | `none \| camel` | Convert atom field names from snake_case to camelCase (see [Field Naming Policy with `field_case`](#field-naming-policy-with-field_case)) |
 | `only` | `[atom()]` | Restrict encoding, decoding, and schema to the listed field names (see [Field Filtering with `only`](#field-filtering-with-only)) |
 | `discriminator` | `#{property := binary(), source := field \| record_name \| struct_name \| #{binary() => Target}}` | Emit OpenAPI 3.1 `oneOf` + `discriminator` and dispatch JSON encode/decode directly on the tag (see [Discriminated Unions with `discriminator`](#discriminated-unions-with-discriminator)) |
 | `component_name` | `binary()` | Name of the type in OpenAPI `components/schemas` and JSON Schema `$defs` (see [Component Names](#component-names)) |
@@ -542,6 +543,25 @@ With this definition:
 
 `field_aliases` works for both records and maps (including integer-keyed maps).
 
+## Field Naming Policy with `field_case`
+
+The `field_case` key in the `-spectra()` attribute transforms atom field names automatically without listing every field in `field_aliases`. Supported values are `none` (the default) and `camel`.
+
+```erlang
+-record(user, {user_id :: binary(), display_name :: binary()}).
+
+-spectra(#{field_case => camel}).
+-type user() :: #user{}.
+```
+
+With this definition, encode, decode, JSON Schema, and OpenAPI all use `userId` and `displayName`. When decoding, original snake_case keys are treated as unknown fields: required fields fail with `missing_data`, while optional fields are ignored unless `unknown_fields` is `reject`. Leading and trailing underscores are preserved (for example, `_id` stays `_id`, `_user_id` becomes `_userId`), integer map keys are unchanged, and `field_case` applies to inline nested maps and lists of inline maps inside the annotated type while leaving separate named type references, nested `#record{}` references (such as `[#user{}]`), and bare type variables (`-type opt(T) :: T | undefined`) to their own policy. For recursive records, annotate the `-record(...)` itself, use a self-recursive type alias, or set the `field_case` application environment variable.
+
+Explicit `field_aliases` always win per field — including a self-alias such as `keep_snake => <<"keep_snake">>` or an alias that resolves a camelCase collision. `field_case` can also be combined with `only` (applied first, so excluded fields are untouched and do not trigger collision errors). Set `-spectra(#{field_case => none}).` on a type or record to opt it out of the application-wide setting.
+
+Explicit `-spectra(#{field_case => camel}).` annotations raise `{invalid_spectra_field, field_case, {duplicate_json_name, Name}}` at extraction time when two included fields map to the same JSON name. Under the app-env `camel` setting, colliding types raise the same error when used, so unrelated types in the same module continue working and alias-site `field_case => none`, `only`, or `field_aliases` can resolve the collision.
+
+Precedence is `field_aliases > per-type field_case > app-env field_case > none`.
+
 ## Discriminated Unions with `discriminator`
 
 Annotate a non-parameterized union type with `discriminator => #{property => Prop, source => Source}` to emit OpenAPI 3.1 `oneOf` + `discriminator` and dispatch JSON encode/decode directly on the tag value:
@@ -571,7 +591,7 @@ Annotate a non-parameterized union type with `discriminator => #{property => Pro
 -type geom_mapped() :: #rect{} | #dot{}.
 ```
 
-- **OpenAPI 3.1**: emits `oneOf` with `$ref`s to the member component schemas plus `discriminator: {"propertyName": ..., "mapping": ...}`. Every non-missing member must be an unparameterized named type or record reference without alias-site `only` or `field_aliases` transforms (and not handled by a custom codec). For `record_name`, `struct_name`, and router maps, tagged member components are always separate (e.g. `Geom0Rect`) so standalone `Rect` stays untagged; members with the same name also get the tag as a suffix (e.g. `Item0CircleV1Circle`). Component name collisions and invalid definitions raise `badarg` from `spectra_openapi`.
+- **OpenAPI 3.1**: emits `oneOf` with `$ref`s to the member component schemas plus `discriminator: {"propertyName": ..., "mapping": ...}`. Every non-missing member must be an unparameterized named type or record reference without alias-site `only`, `field_aliases`, or `field_case` transforms (and not handled by a custom codec). For `record_name`, `struct_name`, and router maps, tagged member components are always separate (e.g. `Geom0Rect`) so standalone `Rect` stays untagged; members with the same name also get the tag as a suffix (e.g. `Item0CircleV1Circle`). Component name collisions and invalid definitions raise `badarg` from `spectra_openapi`.
 - **Parameters, headers, and standalone JSON Schema 2020-12**: `spectra:schema(json_schema, ...)` and OpenAPI parameters/response headers inline `oneOf` with no `discriminator`, and with a `$ref` only for recursive types (injecting `Prop` for `record_name`, `struct_name`, and router maps).
 - **JSON encode/decode**: `spectra:decode/4` and `spectra:encode/4` dispatch directly on the tag. Injected modes (`record_name`, `struct_name`, router map) strip `Prop` before decoding the record/struct (so `unknown_fields = reject` only rejects truly unknown keys) and inject `Prop => Tag` when encoding. `pre_decoded` JSON inputs must use binary string tag values. A wrong field value reports only the selected member's error (instead of `no_match` across all branches); an unknown or non-matching tag reports `type_mismatch` with `allowed_values` at the tag field location; a missing tag reports `missing_data`.
 - **Alias transforms & codecs**: in `field` mode, applying `only` or `field_aliases` on an alias of a discriminated union raises `badarg` at runtime if the tag field is dropped or renamed. In injected modes, `field_aliases` on an alias works unless it renames a field to `Prop` (`property_collision`). Codec-backed members are rejected; a codec module without `schema/5` is treated as active and rejected, and a codec module implementing `schema/5` (including a local codec sharing a module with a discriminated union) must return `continue` for non-codec types because `schema/5` is called during discriminator resolution (including during `encode`/`decode`).
@@ -1013,6 +1033,14 @@ Example configuration in `sys.config`:
   - `ignore` — extra keys are silently ignored on decode, and records, literal-only maps, and structs omit `additionalProperties` in their schemas.
   - `reject` — extra keys fail decoding with `#sp_error{type = unknown_field}` (keeping the unknown key as a binary in `location`), and records, literal-only maps, and structs emit `"additionalProperties": false` in their schemas.
 - Can be overridden per call with `{unknown_fields, ignore | reject}` on `spectra:decode/5` and `spectra:schema/4`. OpenAPI generation follows this application setting.
+
+#### `field_case`
+- **Type**: `none | camel`
+- **Default**: `none`
+- **Description**: Default naming policy applied to atom field names across modules for encoding, decoding, JSON Schema, and OpenAPI generation.
+  - `none` — field names keep their Erlang spelling (`atom_to_binary(Name, utf8)`).
+  - `camel` — converts snake_case atom field names to camelCase (`user_id` -> `<<"userId">>`). Explicit `field_aliases` and per-type `-spectra(#{field_case => none | camel}).` annotations take precedence.
+- With `module_types_cache = persistent`, app-env `field_case` and direct `-record(...)` or `-type t() :: #{...}` annotations compute field names once on cache fill or extraction (zero per-call name regeneration). Annotating a reference alias such as `-type user() :: #user{}` re-applies `field_case` when the reference is resolved. With `local`, each module's `type_info()` is transformed once per top-level call. Treat this as a boot-time setting, because changing it at runtime replaces `persistent_term` entries.
 
 ## Related Projects
 

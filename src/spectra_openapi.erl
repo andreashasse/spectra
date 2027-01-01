@@ -1694,12 +1694,12 @@ extract_component_ref(_) ->
 dedup_param_aux_defs(Paths, Webhooks, AllSchemas, TopLevelSchemas, LiftedDocs, RefNames) ->
     {RewriteMap, KeepSchemas} = maps:fold(
         fun
-            ({RefKey, {NilFields, false, UnknownFields}}, AuxName, {RMap, Schemas}) when
+            ({RefKey, {NilFields, false, UnknownFields, FieldCase}}, AuxName, {RMap, Schemas}) when
                 not is_map_key(AuxName, TopLevelSchemas)
             ->
                 case {Schemas, RefNames} of
                     {#{AuxName := AuxSchema}, #{
-                        {RefKey, {NilFields, true, UnknownFields}} := PrimaryName
+                        {RefKey, {NilFields, true, UnknownFields, FieldCase}} := PrimaryName
                     }} when
                         PrimaryName =/= AuxName
                     ->

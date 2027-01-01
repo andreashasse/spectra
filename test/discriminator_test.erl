@@ -2591,8 +2591,8 @@ openapi_only_errors_test() ->
         {inline_member_union, <<"unparameterized named type">>},
         {param_member_union, <<"unparameterized named type">>},
         {inline_rec_override_union, <<"unparameterized named type">>},
-        {union_with_only, <<"only or field_aliases">>},
-        {union_with_field_aliases, <<"only or field_aliases">>}
+        {union_with_only, <<"only, field_aliases, or field_case">>},
+        {union_with_field_aliases, <<"only, field_aliases, or field_case">>}
     ],
     lists:foreach(
         fun({TypeName, Expected}) ->

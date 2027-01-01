@@ -44,7 +44,7 @@ structured `#sp_error{}` values describing every mismatch found.
     {ok, json:encode_value()} | {error, [spectra:error()]}.
 to_json(
     TypeInfo,
-    #sp_user_type_ref{type_name = TypeName, variables = Args, arity = Arity} = UserTypeRef,
+    #sp_user_type_ref{type_name = TypeName, arity = Arity} = UserTypeRef,
     Data,
     Config
 ) when
@@ -56,40 +56,30 @@ to_json(
         spectra_codec:try_codec_encode(json, TypeInfo, Module, TypeRef, UserTypeRef, Data, Config)
     of
         continue ->
-            Type = spectra_type_info:get_type(TypeInfo, TypeName, Arity),
-            TypeWithoutVars0 = spectra_type:propagate_params(
-                UserTypeRef, spectra_util:apply_args(TypeInfo, Type, Args)
-            ),
-            TypeWithoutVars = spectra_abstract_code:apply_ref_meta(
-                TypeWithoutVars0, UserTypeRef#sp_user_type_ref.meta
-            ),
-            to_json(TypeInfo, TypeWithoutVars, Data, Config);
+            {RefTypeInfo, Type} = resolve_ref(TypeInfo, UserTypeRef, Config),
+            to_json(RefTypeInfo, Type, Data, Config);
         Result ->
             Result
     end;
 to_json(
     TypeInfo,
-    #sp_remote_type{mfargs = {Module, TypeName, Args}, arity = TypeArity} = RemoteRef,
+    #sp_remote_type{mfargs = {Module, TypeName, _Args}, arity = TypeArity} = RemoteRef,
     Data,
     Config
 ) ->
     TypeRef = {type, TypeName, TypeArity},
     case spectra_codec:try_codec_encode(json, TypeInfo, Module, TypeRef, RemoteRef, Data, Config) of
         continue ->
-            RemoteTypeInfo = spectra_module_types:get(Module, Config),
-            RemoteType = spectra_type_info:get_type(RemoteTypeInfo, TypeName, TypeArity),
-            TypeResolved0 = spectra_type:propagate_params(
-                RemoteRef, spectra_util:apply_args(RemoteTypeInfo, RemoteType, Args)
-            ),
-            TypeResolved = spectra_abstract_code:apply_ref_meta(
-                TypeResolved0, RemoteRef#sp_remote_type.meta
-            ),
-            to_json(RemoteTypeInfo, TypeResolved, Data, Config);
+            {RefTypeInfo, Type} = resolve_ref(TypeInfo, RemoteRef, Config),
+            to_json(RefTypeInfo, Type, Data, Config);
         Result ->
             Result
     end;
 to_json(TypeInfo, #sp_rec{} = RecordInfo, Record, Config) when is_tuple(Record) ->
     record_to_json(TypeInfo, RecordInfo, Record, [], Config);
+to_json(_TypeInfo, #sp_rec{meta = Meta} = RecordInfo, OtherValue, _Config) ->
+    ok = spectra_abstract_code:assert_unique_field_names(Meta),
+    {error, [sp_error:type_mismatch(RecordInfo, OtherValue)]};
 to_json(
     TypeInfo,
     #sp_rec_ref{record_name = RecordName, field_types = TypeArgs} = RecordRef,
@@ -157,7 +147,10 @@ to_json(TypeInfo, #sp_nonempty_list{} = Type, Data, Config) ->
     nonempty_list_to_json(TypeInfo, Type, Data, Config);
 to_json(TypeInfo, #sp_list{} = ListType, Data, Config) when is_list(Data) ->
     list_to_json(TypeInfo, ListType, Data, Config);
-to_json(TypeInfo, #sp_map{struct_name = StructName} = Map, Data, Config) when is_map(Data) ->
+to_json(TypeInfo, #sp_map{struct_name = StructName, meta = Meta} = Map, Data, Config) when
+    is_map(Data)
+->
+    ok = spectra_abstract_code:assert_unique_field_names(Meta),
     case StructName of
         undefined ->
             map_to_json(TypeInfo, Map, Data, Config);
@@ -168,10 +161,15 @@ to_json(TypeInfo, #sp_map{struct_name = StructName} = Map, Data, Config) when is
                     map_to_json(TypeInfo, Map, CleanData, Config);
                 _ ->
                     {error, [
-                        sp_error:type_mismatch(Map, Data, #{message => <<"Struct mismatch">>})
+                        sp_error:type_mismatch(Map, Data, #{
+                            message => <<"Struct mismatch">>
+                        })
                     ]}
             end
     end;
+to_json(_TypeInfo, #sp_map{meta = Meta} = Map, OtherValue, _Config) ->
+    ok = spectra_abstract_code:assert_unique_field_names(Meta),
+    {error, [sp_error:type_mismatch(Map, OtherValue)]};
 to_json(_TypeInfo, #sp_maybe_improper_list{} = Type, _Data, _Config) ->
     erlang:error({type_not_supported, Type});
 to_json(_TypeInfo, #sp_nonempty_improper_list{} = Type, _Data, _Config) ->
@@ -297,11 +295,16 @@ map_fields_to_json(TypeInfo, MapFieldTypes, Data, Config) ->
                     {ok, LiteralMapFields};
                 _ ->
                     %% Phase 2: Process typed fields with remaining data entries
+                    LiteralBinaryNames =
+                        #{
+                            BN => true
+                         || #literal_map_field{binary_name = BN} <- LiteralFields
+                        },
                     RemainingDataList = maps:to_list(maps:without(ConsumedKeys, Data)),
                     case
                         spectra_util:fold_until_error(
                             fun map_typed_field_to_json/3,
-                            {TypeInfo, Config},
+                            {TypeInfo, LiteralBinaryNames, Config},
                             {[], RemainingDataList},
                             TypedFields
                         )
@@ -369,19 +372,21 @@ map_literal_field_to_json({TypeInfo, Data, Config}, Type, {FieldsAcc, ConsumedKe
     end.
 
 -spec map_typed_field_to_json(
-    {spectra:type_info(), spectra:sp_config()},
+    {spectra:type_info(), #{binary() => true}, spectra:sp_config()},
     #typed_map_field{},
     {[{json:encode_value(), json:encode_value()}], [{dynamic(), dynamic()}]}
 ) ->
     {ok, {[{json:encode_value(), json:encode_value()}], [{dynamic(), dynamic()}]}}
     | {error, [spectra:error()]}.
 map_typed_field_to_json(
-    {TypeInfo, Config},
+    {TypeInfo, LiteralBinaryNames, Config},
     #typed_map_field{kind = assoc, key_type = KeyType, val_type = ValueType},
     {FieldsAcc, CurrentRemainingDataList}
 ) ->
     case
-        map_typed_field_to_json_list(TypeInfo, KeyType, ValueType, CurrentRemainingDataList, Config)
+        map_typed_field_to_json_list(
+            TypeInfo, KeyType, ValueType, LiteralBinaryNames, CurrentRemainingDataList, Config
+        )
     of
         {ok, {NewFields, NextRemainingDataList}} ->
             {ok, {lists:reverse(NewFields, FieldsAcc), NextRemainingDataList}};
@@ -389,12 +394,14 @@ map_typed_field_to_json(
             Err
     end;
 map_typed_field_to_json(
-    {TypeInfo, Config},
+    {TypeInfo, LiteralBinaryNames, Config},
     #typed_map_field{kind = exact, key_type = KeyType, val_type = ValueType} = Type,
     {FieldsAcc, CurrentRemainingDataList}
 ) ->
     case
-        map_typed_field_to_json_list(TypeInfo, KeyType, ValueType, CurrentRemainingDataList, Config)
+        map_typed_field_to_json_list(
+            TypeInfo, KeyType, ValueType, LiteralBinaryNames, CurrentRemainingDataList, Config
+        )
     of
         {ok, {NewFields, NextRemainingDataList}} ->
             case NewFields of
@@ -412,31 +419,41 @@ map_typed_field_to_json(
     TypeInfo :: spectra:type_info(),
     KeyType :: spectra:sp_type(),
     ValueType :: spectra:sp_type(),
+    LiteralBinaryNames :: #{binary() => true},
     DataList :: [{dynamic(), dynamic()}],
     Config :: spectra:sp_config()
 ) ->
     {ok, {[{json:encode_value(), json:encode_value()}], [{dynamic(), dynamic()}]}}
     | {error, [spectra:error()]}.
-map_typed_field_to_json_list(TypeInfo, KeyType, ValueType, DataList, Config) ->
+map_typed_field_to_json_list(TypeInfo, KeyType, ValueType, LiteralBinaryNames, DataList, Config) ->
     Fun = fun({Key, Value}, {FieldsAcc, RemainingAcc}) ->
         case to_json_map_key(TypeInfo, KeyType, Key, Config) of
             {ok, KeyJson} ->
-                case spectra_type:is_missing_value(TypeInfo, ValueType, Value, Config) of
+                case maps:is_key(key_to_binary(KeyJson), LiteralBinaryNames) of
                     true ->
-                        {ok, {add_missing_field(KeyJson, FieldsAcc, Config), RemainingAcc}};
+                        {error, [
+                            sp_error:type_mismatch(KeyType, Key, #{
+                                message => <<"collides with literal field">>
+                            })
+                        ]};
                     false ->
-                        case to_json(TypeInfo, ValueType, Value, Config) of
-                            {ok, ValueJson} ->
-                                {ok, {
-                                    [{KeyJson, ValueJson} | FieldsAcc],
-                                    RemainingAcc
-                                }};
-                            {error, Errs} ->
-                                Errs2 = lists:map(
-                                    fun(Err) -> sp_error:append_location(Err, Key) end,
-                                    Errs
-                                ),
-                                {error, Errs2}
+                        case spectra_type:is_missing_value(TypeInfo, ValueType, Value, Config) of
+                            true ->
+                                {ok, {add_missing_field(KeyJson, FieldsAcc, Config), RemainingAcc}};
+                            false ->
+                                case to_json(TypeInfo, ValueType, Value, Config) of
+                                    {ok, ValueJson} ->
+                                        {ok, {
+                                            [{KeyJson, ValueJson} | FieldsAcc],
+                                            RemainingAcc
+                                        }};
+                                    {error, Errs} ->
+                                        Errs2 = lists:map(
+                                            fun(Err) -> sp_error:append_location(Err, Key) end,
+                                            Errs
+                                        ),
+                                        {error, Errs2}
+                                end
                         end
                 end;
             {error, _Errs} ->
@@ -504,9 +521,7 @@ resolve_ref(_TypeInfo, #sp_remote_type{mfargs = {Module, _, Args}, meta = Meta} 
 resolve_ref_type(TypeInfo, Ref, Args, Meta) ->
     {type, TypeName, Arity} = type_ref(Ref),
     Type = spectra_type_info:get_type(TypeInfo, TypeName, Arity),
-    spectra_abstract_code:apply_ref_meta(
-        spectra_type:propagate_params(Ref, spectra_util:apply_args(TypeInfo, Type, Args)), Meta
-    ).
+    spectra_abstract_code:apply_ref_args(TypeInfo, Ref, Type, Args, Meta).
 
 -spec record_to_json(
     TypeInfo :: spectra:type_info(),
@@ -532,6 +547,7 @@ record_to_json(
         element(1, Record) =:= RecordName andalso
         tuple_size(Record) =:= Arity
 ->
+    ok = spectra_abstract_code:assert_unique_field_names(Meta),
     [RecordName | FieldsData] = tuple_to_list(Record),
     RecFieldTypes = spectra_util:record_replace_vars(Fields, TypeArgs),
     RecFieldTypesWithData0 = lists:zip(RecFieldTypes, FieldsData),
@@ -547,7 +563,8 @@ record_to_json(
                 RecFieldTypesWithData0
         end,
     do_record_to_json(TypeInfo, RecFieldTypesWithData, Config);
-record_to_json(_TypeInfo, RecordType, Record, TypeArgs, _Config) ->
+record_to_json(_TypeInfo, #sp_rec{meta = Meta} = RecordType, Record, TypeArgs, _Config) ->
+    ok = spectra_abstract_code:assert_unique_field_names(Meta),
     {error, [sp_error:type_mismatch(RecordType, Record, #{type_args => TypeArgs})]}.
 
 -spec do_record_to_json(
@@ -624,7 +641,7 @@ from_json(TypeInfo, Type, Json, Config) ->
     {ok, dynamic()} | {error, [spectra:error()]}.
 do_from_json(
     TypeInfo,
-    #sp_user_type_ref{type_name = TypeName, variables = Args, arity = Arity} = UserTypeRef,
+    #sp_user_type_ref{type_name = TypeName, arity = Arity} = UserTypeRef,
     Json,
     Config
 ) when
@@ -636,35 +653,22 @@ do_from_json(
         spectra_codec:try_codec_decode(json, TypeInfo, Module, TypeRef, UserTypeRef, Json, Config)
     of
         continue ->
-            Type = spectra_type_info:get_type(TypeInfo, TypeName, Arity),
-            TypeWithoutVars0 = spectra_type:propagate_params(
-                UserTypeRef, spectra_util:apply_args(TypeInfo, Type, Args)
-            ),
-            TypeWithoutVars = spectra_abstract_code:apply_ref_meta(
-                TypeWithoutVars0, UserTypeRef#sp_user_type_ref.meta
-            ),
-            do_from_json(TypeInfo, TypeWithoutVars, Json, Config);
+            {RefTypeInfo, Type} = resolve_ref(TypeInfo, UserTypeRef, Config),
+            do_from_json(RefTypeInfo, Type, Json, Config);
         Result ->
             Result
     end;
 do_from_json(
     TypeInfo,
-    #sp_remote_type{mfargs = {Module, TypeName, Args}, arity = TypeArity} = RemoteRef,
+    #sp_remote_type{mfargs = {Module, TypeName, _Args}, arity = TypeArity} = RemoteRef,
     Json,
     Config
 ) ->
     TypeRef = {type, TypeName, TypeArity},
     case spectra_codec:try_codec_decode(json, TypeInfo, Module, TypeRef, RemoteRef, Json, Config) of
         continue ->
-            RemoteTypeInfo = spectra_module_types:get(Module, Config),
-            RemoteType = spectra_type_info:get_type(RemoteTypeInfo, TypeName, TypeArity),
-            TypeResolved0 = spectra_type:propagate_params(
-                RemoteRef, spectra_util:apply_args(RemoteTypeInfo, RemoteType, Args)
-            ),
-            TypeResolved = spectra_abstract_code:apply_ref_meta(
-                TypeResolved0, RemoteRef#sp_remote_type.meta
-            ),
-            do_from_json(RemoteTypeInfo, TypeResolved, Json, Config);
+            {RefTypeInfo, Type} = resolve_ref(TypeInfo, RemoteRef, Config),
+            do_from_json(RefTypeInfo, Type, Json, Config);
         Result ->
             Result
     end;
@@ -1048,7 +1052,8 @@ encode_with_injected_tag(TypeInfo, Member, Data, PropName, TagBin, Config) ->
 -spec key_to_binary(json:encode_value()) -> binary().
 key_to_binary(Key) when is_binary(Key) -> Key;
 key_to_binary(Key) when is_atom(Key) -> atom_to_binary(Key, utf8);
-key_to_binary(Key) when is_integer(Key) -> integer_to_binary(Key).
+key_to_binary(Key) when is_integer(Key) -> integer_to_binary(Key);
+key_to_binary(Key) -> iolist_to_binary(json:encode(Key)).
 
 -spec disc_map_to_json(
     spectra:type_info(),
@@ -1312,12 +1317,13 @@ do_first(Fun, TypeInfo, [Type | Rest], Json, Config, ErrorsAcc) ->
     | {error, [spectra:error()]}.
 map_from_json(
     TypeInfo,
-    #sp_map{fields = MapFieldType, struct_name = StructName} = MapType,
+    #sp_map{fields = MapFieldType, struct_name = StructName, meta = Meta} = MapType,
     Json,
     Config
 ) when
     is_map(Json)
 ->
+    ok = spectra_abstract_code:assert_unique_field_names(Meta),
     %% Raises for a required `__struct__`. An optional one stays, so that it is
     %% rejected below when it is in the JSON.
     _ = spectra_util:drop_struct_field(MapType),
@@ -1359,11 +1365,12 @@ map_from_json(
                     end;
                 _ ->
                     %% Phase 2: Process typed fields with remaining JSON entries
+                    LiteralNames = #{N => true || #literal_map_field{name = N} <- LiteralFields},
                     RemainingJsonList = maps:to_list(maps:without(ConsumedKeys, Json)),
                     case
                         spectra_util:fold_until_error(
                             fun map_typed_field_from_json/3,
-                            {TypeInfo, Config},
+                            {TypeInfo, LiteralNames, Config},
                             {[], RemainingJsonList},
                             TypedFields
                         )
@@ -1382,7 +1389,8 @@ map_from_json(
         {error, _} = Err ->
             Err
     end;
-map_from_json(_TypeInfo, MapType, Json, _Config) ->
+map_from_json(_TypeInfo, #sp_map{meta = Meta} = MapType, Json, _Config) ->
+    ok = spectra_abstract_code:assert_unique_field_names(Meta),
     %% Return error when Json is not a map
     {error, [sp_error:type_mismatch(MapType, Json)]}.
 
@@ -1457,20 +1465,20 @@ map_literal_field_from_json(
     end.
 
 -spec map_typed_field_from_json(
-    {spectra:type_info(), spectra:sp_config()},
+    {spectra:type_info(), #{atom() | integer() => true}, spectra:sp_config()},
     #typed_map_field{},
     {[{dynamic(), dynamic()}], [{binary(), json:decode_value()}]}
 ) ->
     {ok, {[{dynamic(), dynamic()}], [{binary(), json:decode_value()}]}}
     | {error, [spectra:error()]}.
 map_typed_field_from_json(
-    {TypeInfo, Config},
+    {TypeInfo, LiteralNames, Config},
     #typed_map_field{kind = assoc, key_type = KeyType, val_type = ValueType},
     {FieldsAcc, CurrentRemainingJsonList}
 ) ->
     case
         map_field_type_from_json_list(
-            TypeInfo, KeyType, ValueType, CurrentRemainingJsonList, Config
+            TypeInfo, LiteralNames, KeyType, ValueType, CurrentRemainingJsonList, Config
         )
     of
         {ok, {NewFields, NextRemainingJsonList}} ->
@@ -1479,13 +1487,13 @@ map_typed_field_from_json(
             {error, Reason}
     end;
 map_typed_field_from_json(
-    {TypeInfo, Config},
+    {TypeInfo, LiteralNames, Config},
     #typed_map_field{kind = exact, key_type = KeyType, val_type = ValueType} = Type,
     {FieldsAcc, CurrentRemainingJsonList}
 ) ->
     case
         map_field_type_from_json_list(
-            TypeInfo, KeyType, ValueType, CurrentRemainingJsonList, Config
+            TypeInfo, LiteralNames, KeyType, ValueType, CurrentRemainingJsonList, Config
         )
     of
         {ok, {NewFields, NextRemainingJsonList}} ->
@@ -1517,7 +1525,7 @@ struct_default_value(Defaults, FieldName) ->
 append_error_location(Errors, FieldName) ->
     lists:map(fun(Err) -> sp_error:append_location(Err, FieldName) end, Errors).
 
-map_field_type_from_json_list(TypeInfo, KeyType, ValueType, JsonList, Config) ->
+map_field_type_from_json_list(TypeInfo, LiteralNames, KeyType, ValueType, JsonList, Config) ->
     spectra_util:fold_until_error(
         fun({Key, Value}, {FieldsAcc, RemainingAcc}) ->
             case from_json_map_key(TypeInfo, KeyType, Key, Config) of
@@ -1531,6 +1539,10 @@ map_field_type_from_json_list(TypeInfo, KeyType, ValueType, JsonList, Config) ->
                     {error, [
                         sp_error:type_mismatch(KeyType, Key, #{message => <<"reserved key">>})
                     ]};
+                %% A renamed literal field's original Erlang key must not bypass its type check
+                %% via a typed atom key branch.
+                {ok, KeyJson} when is_map_key(KeyJson, LiteralNames) ->
+                    {ok, {FieldsAcc, [{Key, Value} | RemainingAcc]}};
                 {ok, KeyJson} ->
                     case do_from_json(TypeInfo, ValueType, Value, Config) of
                         {ok, ValueJson} ->
@@ -1602,8 +1614,9 @@ from_json_map_key(TypeInfo, KeyType, Key, Config) ->
 ) ->
     {ok, dynamic()} | {error, [spectra:error()]}.
 record_from_json(
-    TypeInfo, #sp_rec{} = ARec, Json, TypeArgs, Config
+    TypeInfo, #sp_rec{meta = Meta} = ARec, Json, TypeArgs, Config
 ) ->
+    ok = spectra_abstract_code:assert_unique_field_names(Meta),
     RecordInfo = spectra_util:record_replace_vars(ARec#sp_rec.fields, TypeArgs),
     NewRec = ARec#sp_rec{fields = RecordInfo},
     do_record_from_json(TypeInfo, NewRec, Json, Config).

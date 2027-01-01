@@ -8,7 +8,11 @@
     types_in_forms/2,
     apply_only/2,
     apply_field_aliases/2,
+    apply_default_field_case/2,
+    apply_default_field_case_to_type_info/2,
+    assert_unique_field_names/1,
     apply_ref_meta/2,
+    apply_ref_args/5,
     attach_type_doc/2,
     validate_discriminator_config/1
 ]).
@@ -147,24 +151,18 @@ attach_doc({{function, _Name, _Arity} = Key, FuncSpecs}, DocMap) ->
 Applies a `-spectra()` annotation map to a type or record.
 
 Handles every key that is valid before a type or record: `only`, `field_aliases`,
-`discriminator`, `component_name`, `type_parameters` and the doc fields. Raises
+`field_case`, `discriminator`, `component_name`, `type_parameters` and the doc fields. Raises
 `{invalid_spectra_field, Key, Value}` for an unknown key or an invalid value.
 Libraries that collect annotations themselves, such as Spectral, call this so that
 they support the same keys as `-spectra()`.
 """.
 -spec attach_type_doc(spectra:sp_type(), map()) -> spectra:sp_type().
 attach_type_doc(Type, DocMap) ->
-    Aliases = maps:get(field_aliases, DocMap, #{}),
-    OnlyFiltered =
-        case DocMap of
-            #{only := Only} -> apply_only(Type, validate_only(Only));
-            #{} -> Type
-        end,
-    FinalType = apply_field_aliases(OnlyFiltered, validate_field_aliases(Aliases)),
+    FinalType = apply_ref_meta(Type, validated_structural_meta(DocMap)),
     WithDisc = apply_discriminator(FinalType, DocMap),
     WithName = apply_component_name(WithDisc, DocMap),
     CleanDocMap = maps:without(
-        [field_aliases, only, type_parameters, discriminator, component_name], DocMap
+        [field_aliases, field_case, only, type_parameters, discriminator, component_name], DocMap
     ),
     apply_type_parameters(spectra_type:add_doc_to_type(WithName, CleanDocMap), DocMap).
 
@@ -261,6 +259,23 @@ validate_mapping_target({Mod, {record, Name}} = Target) when
 validate_mapping_target(_V) ->
     error.
 
+-spec validated_structural_meta(map()) -> spectra:sp_type_meta().
+validated_structural_meta(DocMap) ->
+    M0 =
+        case DocMap of
+            #{only := Only} -> #{only => validate_only(Only)};
+            #{} -> #{}
+        end,
+    M1 =
+        case DocMap of
+            #{field_case := FC} -> M0#{field_case => validate_field_case(FC)};
+            #{} -> M0
+        end,
+    case DocMap of
+        #{field_aliases := Aliases} -> M1#{field_aliases => validate_field_aliases(Aliases)};
+        #{} -> M1
+    end.
+
 -spec validate_only([atom()]) -> [atom()].
 validate_only(Only) when is_list(Only) ->
     case lists:all(fun erlang:is_atom/1, Only) of
@@ -269,6 +284,11 @@ validate_only(Only) when is_list(Only) ->
     end;
 validate_only(Only) ->
     erlang:error({invalid_spectra_field, only, Only}).
+
+-spec validate_field_case(term()) -> spectra:field_case().
+validate_field_case(none) -> none;
+validate_field_case(camel) -> camel;
+validate_field_case(Value) -> erlang:error({invalid_spectra_field, field_case, Value}).
 
 -spec validate_field_aliases(term()) -> #{atom() | integer() => binary()}.
 validate_field_aliases(Aliases) when is_map(Aliases) ->
@@ -285,61 +305,308 @@ validate_field_aliases(Aliases) ->
 
 -spec apply_field_aliases(spectra:sp_type(), #{atom() | integer() => binary()}) ->
     spectra:sp_type().
-apply_field_aliases(#sp_map{fields = Fields} = Map, Aliases) ->
-    Updated = [alias_map_field(F, Aliases) || F <- Fields],
-    check_unique_binary_names([BN || #literal_map_field{binary_name = BN} <- Updated]),
-    Map#sp_map{fields = Updated};
-apply_field_aliases(#sp_rec{fields = Fields, meta = Meta} = Rec, Aliases) ->
-    Updated = [alias_rec_field(F, Aliases) || F <- Fields],
-    Only = maps:get(only, Meta, all),
-    IncludedNames = [
-        BN
-     || #sp_rec_field{binary_name = BN, name = N} <- Updated,
-        Only =:= all orelse lists:member(N, Only)
-    ],
-    check_unique_binary_names(IncludedNames),
-    Rec#sp_rec{fields = Updated};
-apply_field_aliases(#sp_union{types = Types} = Union, Aliases) ->
-    Union#sp_union{types = [apply_field_aliases(T, Aliases) || T <- Types]};
-apply_field_aliases(#sp_type_with_variables{type = Inner} = TWV, Aliases) ->
-    TWV#sp_type_with_variables{type = apply_field_aliases(Inner, Aliases)};
-apply_field_aliases(#sp_remote_type{meta = Meta} = Remote, Aliases) when map_size(Aliases) > 0 ->
-    Merged = maps:merge(maps:get(field_aliases, Meta, #{}), Aliases),
-    Remote#sp_remote_type{meta = Meta#{field_aliases => Merged}};
-apply_field_aliases(#sp_user_type_ref{meta = Meta} = Ref, Aliases) when map_size(Aliases) > 0 ->
-    Merged = maps:merge(maps:get(field_aliases, Meta, #{}), Aliases),
-    Ref#sp_user_type_ref{meta = Meta#{field_aliases => Merged}};
-apply_field_aliases(#sp_rec_ref{meta = Meta} = RecRef, Aliases) when map_size(Aliases) > 0 ->
-    Merged = maps:merge(maps:get(field_aliases, Meta, #{}), Aliases),
-    RecRef#sp_rec_ref{meta = Meta#{field_aliases => Merged}};
-apply_field_aliases(Other, _Aliases) ->
-    Other.
+apply_field_aliases(Type, Aliases) ->
+    apply_field_naming(Type, undefined, Aliases).
 
--spec alias_map_field(spectra:map_field(), #{atom() | integer() => binary()}) ->
-    spectra:map_field().
-alias_map_field(#literal_map_field{name = Name} = F, Aliases) ->
-    case Aliases of
-        #{Name := Alias} -> F#literal_map_field{binary_name = Alias};
-        _ -> F
-    end;
-alias_map_field(F, _Aliases) ->
-    F.
+-doc """
+Raises `{invalid_spectra_field, field_case, {duplicate_json_name, Dup}}` when a
+map or record carries a deferred collision recorded by `apply_default_field_case/2`.
+""".
+-spec assert_unique_field_names(spectra:sp_type_meta()) -> ok.
+assert_unique_field_names(#{duplicate_json_name := Dup}) ->
+    erlang:error({invalid_spectra_field, field_case, {duplicate_json_name, Dup}});
+assert_unique_field_names(#{}) ->
+    ok.
 
--spec alias_rec_field(#sp_rec_field{}, #{atom() | integer() => binary()}) -> #sp_rec_field{}.
-alias_rec_field(#sp_rec_field{name = Name} = F, Aliases) ->
-    case Aliases of
-        #{Name := Alias} -> F#sp_rec_field{binary_name = Alias};
-        _ -> F
+-spec apply_default_field_case_to_type_info(spectra:type_info(), spectra:field_case()) ->
+    spectra:type_info().
+apply_default_field_case_to_type_info(TypeInfo, none) ->
+    TypeInfo;
+apply_default_field_case_to_type_info(TypeInfo, FieldCase) ->
+    case spectra_type_info:get_field_case(TypeInfo) of
+        FieldCase ->
+            TypeInfo;
+        _ ->
+            WithTypes = spectra_type_info:map_types(
+                fun(T) -> apply_default_field_case(T, FieldCase) end, TypeInfo
+            ),
+            WithRecords = spectra_type_info:map_records(
+                fun(R) ->
+                    #sp_rec{} = apply_default_field_case(R, FieldCase)
+                end,
+                WithTypes
+            ),
+            spectra_type_info:set_field_case(WithRecords, FieldCase)
     end.
 
--spec check_unique_binary_names([binary()]) -> ok.
-check_unique_binary_names(Names) ->
+-spec apply_default_field_case(spectra:sp_type(), spectra:field_case()) -> spectra:sp_type().
+apply_default_field_case(Type, none) ->
+    Type;
+apply_default_field_case(Type, FieldCase) ->
+    case spectra_type:get_meta(Type) of
+        #{field_case := _} ->
+            Type;
+        #{} ->
+            Sub = map_subtypes(fun(T) -> apply_default_field_case(T, FieldCase) end, Type),
+            name_fields(Sub, FieldCase, #{}, defer_collision)
+    end.
+
+-spec apply_field_naming(
+    spectra:sp_type(),
+    undefined | spectra:field_case(),
+    #{atom() | integer() => binary()}
+) -> spectra:sp_type().
+apply_field_naming(Type, undefined, Aliases) when map_size(Aliases) =:= 0 ->
+    Type;
+apply_field_naming(#sp_union{types = Types} = Union, FieldCase, Aliases) ->
+    Union#sp_union{types = [apply_field_naming(T, FieldCase, Aliases) || T <- Types]};
+apply_field_naming(#sp_type_with_variables{type = Inner} = TWV, FieldCase, Aliases) ->
+    TWV#sp_type_with_variables{type = apply_field_naming(Inner, FieldCase, Aliases)};
+apply_field_naming(Ref, FieldCase, Aliases) when
+    is_record(Ref, sp_remote_type);
+    is_record(Ref, sp_user_type_ref);
+    is_record(Ref, sp_rec_ref)
+->
+    Meta = spectra_type:get_meta(Ref),
+    MergedAliases = maps:merge(maps:get(field_aliases, Meta, #{}), Aliases),
+    NewRef = map_inline_field_case(Ref, FieldCase),
+    spectra_type:set_meta(NewRef, store_naming_meta(Meta, FieldCase, MergedAliases));
+apply_field_naming(Type, FieldCase, Aliases) ->
+    name_fields(map_inline_field_case(Type, FieldCase), FieldCase, Aliases, strict).
+
+-spec map_inline_field_case(spectra:sp_type(), undefined | spectra:field_case()) ->
+    spectra:sp_type().
+map_inline_field_case(Type, undefined) ->
+    Type;
+map_inline_field_case(Type, FieldCase) ->
+    map_subtypes(fun(T) -> apply_inline_field_case(T, FieldCase) end, Type).
+
+-spec apply_inline_field_case(spectra:sp_type(), spectra:field_case()) -> spectra:sp_type().
+apply_inline_field_case(Type, FieldCase) ->
+    name_fields(map_inline_field_case(Type, FieldCase), FieldCase, #{}, strict).
+
+-spec map_subtypes(fun((spectra:sp_type()) -> spectra:sp_type()), spectra:sp_type()) ->
+    spectra:sp_type().
+map_subtypes(Fun, #sp_map{fields = Fields} = Map) ->
+    Updated = [
+        case F of
+            #literal_map_field{val_type = VT} -> F#literal_map_field{val_type = Fun(VT)};
+            #typed_map_field{val_type = VT} -> F#typed_map_field{val_type = Fun(VT)}
+        end
+     || F <- Fields
+    ],
+    Map#sp_map{fields = Updated};
+map_subtypes(Fun, #sp_rec{fields = Fields, meta = Meta} = Rec) ->
+    Only = maps:get(only, Meta, all),
+    Updated = [
+        case is_included_field(N, Only) of
+            true -> F#sp_rec_field{type = Fun(T)};
+            false -> F
+        end
+     || #sp_rec_field{name = N, type = T} = F <- Fields
+    ],
+    Rec#sp_rec{fields = Updated};
+map_subtypes(Fun, #sp_union{types = Types} = Union) ->
+    Union#sp_union{types = [Fun(T) || T <- Types]};
+map_subtypes(Fun, #sp_type_with_variables{type = Inner} = TWV) ->
+    TWV#sp_type_with_variables{type = Fun(Inner)};
+map_subtypes(Fun, #sp_list{type = Elem} = List) ->
+    List#sp_list{type = Fun(Elem)};
+map_subtypes(Fun, #sp_nonempty_list{type = Elem} = List) ->
+    List#sp_nonempty_list{type = Fun(Elem)};
+map_subtypes(Fun, #sp_maybe_improper_list{elements = Elem, tail = Tail} = List) ->
+    List#sp_maybe_improper_list{elements = Fun(Elem), tail = Fun(Tail)};
+map_subtypes(Fun, #sp_nonempty_improper_list{elements = Elem, tail = Tail} = List) ->
+    List#sp_nonempty_improper_list{elements = Fun(Elem), tail = Fun(Tail)};
+map_subtypes(Fun, #sp_tuple{fields = Fields} = Tuple) when is_list(Fields) ->
+    Tuple#sp_tuple{fields = [Fun(F) || F <- Fields]};
+map_subtypes(Fun, #sp_remote_type{mfargs = {Mod, Name, Args}} = Remote) ->
+    Remote#sp_remote_type{mfargs = {Mod, Name, [Fun(A) || A <- Args]}};
+map_subtypes(Fun, #sp_user_type_ref{variables = Vars} = Ref) ->
+    Ref#sp_user_type_ref{variables = [Fun(V) || V <- Vars]};
+map_subtypes(Fun, #sp_rec_ref{field_types = FieldTypes} = RecRef) ->
+    RecRef#sp_rec_ref{field_types = [{N, Fun(T)} || {N, T} <- FieldTypes]};
+map_subtypes(_Fun, Other) ->
+    Other.
+
+-spec name_fields(
+    spectra:sp_type(),
+    undefined | spectra:field_case(),
+    #{atom() | integer() => binary()},
+    strict | defer_collision
+) -> spectra:sp_type().
+name_fields(#sp_map{fields = Fields, meta = Meta} = Map, FieldCase, Aliases, Mode) ->
+    MergedAliases = maps:merge(maps:get(field_aliases, Meta, #{}), Aliases),
+    OldNames = json_names(Map),
+    Updated = [
+        case F of
+            #literal_map_field{name = N, binary_name = BN} ->
+                F#literal_map_field{binary_name = binary_name(N, BN, FieldCase, MergedAliases)};
+            #typed_map_field{} ->
+                F
+        end
+     || F <- Fields
+    ],
+    UpdatedMap = Map#sp_map{fields = Updated},
+    NewNames = json_names(UpdatedMap),
+    NewMeta = update_field_naming_meta(Meta, FieldCase, MergedAliases, OldNames, NewNames, Mode),
+    UpdatedMap#sp_map{meta = NewMeta};
+name_fields(#sp_rec{fields = Fields, meta = Meta} = Rec, FieldCase, Aliases, Mode) ->
+    MergedAliases = maps:merge(maps:get(field_aliases, Meta, #{}), Aliases),
+    Only = maps:get(only, Meta, all),
+    OldNames = json_names(Rec),
+    Updated = [
+        case is_included_field(N, Only) of
+            true -> F#sp_rec_field{binary_name = binary_name(N, BN, FieldCase, MergedAliases)};
+            false -> F
+        end
+     || #sp_rec_field{name = N, binary_name = BN} = F <- Fields
+    ],
+    UpdatedRec = Rec#sp_rec{fields = Updated},
+    NewNames = json_names(UpdatedRec),
+    NewMeta = update_field_naming_meta(Meta, FieldCase, MergedAliases, OldNames, NewNames, Mode),
+    UpdatedRec#sp_rec{meta = NewMeta};
+name_fields(Other, _FieldCase, _Aliases, _Mode) ->
+    Other.
+
+-spec json_names(#sp_map{} | #sp_rec{}) -> [binary()].
+json_names(#sp_map{fields = Fields}) ->
+    [BN || #literal_map_field{binary_name = BN} <- Fields];
+json_names(#sp_rec{fields = Fields, meta = Meta}) ->
+    Only = maps:get(only, Meta, all),
+    [
+        BN
+     || #sp_rec_field{name = N, binary_name = BN} <- Fields,
+        is_included_field(N, Only)
+    ].
+
+-spec update_field_naming_meta(
+    spectra:sp_type_meta(),
+    undefined | spectra:field_case(),
+    #{atom() | integer() => binary()},
+    [binary()],
+    [binary()],
+    strict | defer_collision
+) -> spectra:sp_type_meta().
+update_field_naming_meta(Meta, FieldCase, MergedAliases, OldNames, NewNames, Mode) ->
+    BaseMeta = store_naming_meta(Meta, FieldCase, MergedAliases),
+    case Mode of
+        strict ->
+            case duplicate_names(NewNames) of
+                [] ->
+                    maps:remove(duplicate_json_name, BaseMeta);
+                [Dup | _] ->
+                    ErrorField = error_field_for_dup(Dup, BaseMeta, MergedAliases),
+                    erlang:error({invalid_spectra_field, ErrorField, {duplicate_json_name, Dup}})
+            end;
+        defer_collision when OldNames =:= NewNames ->
+            BaseMeta;
+        defer_collision ->
+            apply_deferred_duplicate(
+                BaseMeta, duplicate_names(NewNames) -- duplicate_names(OldNames)
+            )
+    end.
+
+-spec is_included_field(atom(), [atom()] | all) -> boolean().
+is_included_field(_Name, all) -> true;
+is_included_field(Name, Only) -> lists:member(Name, Only).
+
+-spec store_naming_meta(
+    spectra:sp_type_meta(),
+    undefined | spectra:field_case(),
+    #{atom() | integer() => binary()}
+) -> spectra:sp_type_meta().
+store_naming_meta(Meta, FieldCase, Aliases) ->
+    Meta1 =
+        case FieldCase of
+            undefined -> Meta;
+            _ -> Meta#{field_case => FieldCase}
+        end,
+    case map_size(Aliases) of
+        0 -> Meta1;
+        _ -> Meta1#{field_aliases => Aliases}
+    end.
+
+-spec binary_name(
+    atom() | integer(),
+    binary(),
+    undefined | spectra:field_case(),
+    #{atom() | integer() => binary()}
+) -> binary().
+binary_name(Name, Current, FieldCase, Aliases) ->
+    case Aliases of
+        #{Name := Alias} -> Alias;
+        #{} when FieldCase =:= undefined -> Current;
+        #{} -> format_field_name(Name, FieldCase)
+    end.
+
+-spec format_field_name(atom() | integer(), spectra:field_case()) -> binary().
+format_field_name(Name, camel) when is_atom(Name) -> to_camel_case(Name);
+format_field_name(Name, _Case) when is_atom(Name) -> atom_to_binary(Name, utf8);
+format_field_name(Name, _Case) when is_integer(Name) -> integer_to_binary(Name).
+
+-spec to_camel_case(atom()) -> binary().
+to_camel_case(Atom) ->
+    Bin = atom_to_binary(Atom, utf8),
+    case binary:match(Bin, <<"_">>) of
+        nomatch -> Bin;
+        _ -> camel_leading(Bin, <<>>)
+    end.
+
+-spec camel_leading(binary(), binary()) -> binary().
+camel_leading(<<"_", Rest/binary>>, Acc) ->
+    camel_leading(Rest, <<Acc/binary, "_">>);
+camel_leading(Rest, Acc) ->
+    camel_body(Rest, Acc).
+
+-spec camel_body(binary(), binary()) -> binary().
+camel_body(<<>>, Acc) ->
+    Acc;
+camel_body(<<"_", Rest/binary>>, Acc) ->
+    camel_after_underscore(Rest, 1, Acc);
+camel_body(<<C/utf8, Rest/binary>>, Acc) ->
+    camel_body(Rest, <<Acc/binary, C/utf8>>).
+
+-spec camel_after_underscore(binary(), pos_integer(), binary()) -> binary().
+camel_after_underscore(<<>>, Count, Acc) ->
+    <<Acc/binary, (binary:copy(<<"_">>, Count))/binary>>;
+camel_after_underscore(<<"_", Rest/binary>>, Count, Acc) ->
+    camel_after_underscore(Rest, Count + 1, Acc);
+camel_after_underscore(<<C/utf8, Rest/binary>>, _Count, Acc) ->
+    Upper = uppercase_char(C),
+    camel_body(Rest, <<Acc/binary, Upper/binary>>).
+
+-spec uppercase_char(char()) -> binary().
+uppercase_char(C) when C >= $a, C =< $z ->
+    <<(C - 32)>>;
+uppercase_char(C) when C < 128 ->
+    <<C>>;
+uppercase_char(C) ->
+    case unicode:characters_to_binary(string:uppercase([C])) of
+        Bin when is_binary(Bin) -> Bin
+    end.
+
+-spec duplicate_names([binary()]) -> [binary()].
+duplicate_names(Names) ->
     Sorted = lists:sort(Names),
-    case Sorted -- lists:usort(Sorted) of
-        [] ->
-            ok;
-        [Dup | _] ->
-            erlang:error({invalid_spectra_field, field_aliases, {duplicate_json_name, Dup}})
+    lists:usort(Sorted -- lists:usort(Sorted)).
+
+-spec apply_deferred_duplicate(spectra:sp_type_meta(), [binary()]) -> spectra:sp_type_meta().
+apply_deferred_duplicate(Meta, []) ->
+    maps:remove(duplicate_json_name, Meta);
+apply_deferred_duplicate(Meta, [Dup | _]) ->
+    Meta#{duplicate_json_name => Dup}.
+
+-spec error_field_for_dup(
+    binary(), spectra:sp_type_meta(), #{atom() | integer() => binary()}
+) -> field_aliases | field_case.
+error_field_for_dup(Dup, BaseMeta, MergedAliases) ->
+    case
+        maps:is_key(field_case, BaseMeta) andalso
+            not lists:member(Dup, maps:values(MergedAliases))
+    of
+        true -> field_case;
+        false -> field_aliases
     end.
 
 -doc """
@@ -358,12 +625,17 @@ intersect_only(New, all) -> New;
 intersect_only(New, Existing) -> [F || F <- New, lists:member(F, Existing)].
 
 -spec apply_only(spectra:sp_type(), [atom()]) -> spectra:sp_type().
-apply_only(#sp_map{fields = Fields} = Map, Only) ->
-    FilteredFields = [F || #literal_map_field{name = N} = F <- Fields, lists:member(N, Only)],
-    Map#sp_map{fields = FilteredFields};
+apply_only(#sp_map{fields = Fields, meta = Meta} = Map, Only) ->
+    FilteredMap = Map#sp_map{
+        fields = [F || #literal_map_field{name = N} = F <- Fields, lists:member(N, Only)]
+    },
+    NewMeta = recheck_deferred_duplicate(Meta, json_names(FilteredMap)),
+    FilteredMap#sp_map{meta = NewMeta};
 apply_only(#sp_rec{meta = Meta} = Rec, Only) ->
     Intersected = intersect_only(Only, maps:get(only, Meta, all)),
-    Rec#sp_rec{meta = Meta#{only => Intersected}};
+    UpdatedRec = Rec#sp_rec{meta = Meta#{only => Intersected}},
+    NewMeta = recheck_deferred_duplicate(Meta#{only => Intersected}, json_names(UpdatedRec)),
+    UpdatedRec#sp_rec{meta = NewMeta};
 apply_only(#sp_union{types = Types} = Union, Only) ->
     Union#sp_union{types = [apply_only(T, Only) || T <- Types]};
 apply_only(#sp_type_with_variables{type = Inner} = TypeWithVars, Only) ->
@@ -380,7 +652,13 @@ apply_only(#sp_rec_ref{meta = Meta} = RecRef, Only) ->
 apply_only(Other, _Only) ->
     Other.
 
--doc "Applies all structural transforms stored in a type-ref meta map (`only`, `field_aliases`) to a resolved type. Call after resolving a `#sp_user_type_ref{}`, `#sp_remote_type{}`, or `#sp_rec_ref{}` to honour transforms declared at the alias site.".
+-spec recheck_deferred_duplicate(spectra:sp_type_meta(), [binary()]) -> spectra:sp_type_meta().
+recheck_deferred_duplicate(#{duplicate_json_name := _} = Meta, Names) ->
+    apply_deferred_duplicate(Meta, duplicate_names(Names));
+recheck_deferred_duplicate(Meta, _Names) ->
+    Meta.
+
+-doc "Applies all structural transforms stored in a type-ref meta map (`only`, `field_case`, `field_aliases`) to a resolved type. Call after resolving a `#sp_user_type_ref{}`, `#sp_remote_type{}`, or `#sp_rec_ref{}` to honour transforms declared at the alias site.".
 -spec apply_ref_meta(spectra:sp_type(), spectra:sp_type_meta()) -> spectra:sp_type().
 apply_ref_meta(Type, Meta) ->
     OnlyFiltered =
@@ -388,10 +666,33 @@ apply_ref_meta(Type, Meta) ->
             #{only := Only} -> apply_only(Type, Only);
             _ -> Type
         end,
-    case Meta of
-        #{field_aliases := Aliases} -> apply_field_aliases(OnlyFiltered, Aliases);
-        _ -> OnlyFiltered
-    end.
+    FieldCase = maps:get(field_case, Meta, undefined),
+    Aliases = maps:get(field_aliases, Meta, #{}),
+    apply_field_naming(OnlyFiltered, FieldCase, Aliases).
+
+-doc """
+Applies `Meta` (`only`, `field_case`, `field_aliases`) and type arguments `Args`
+to the target `Type` of a user or remote type reference.
+
+Applies `Meta` before substituting `Args` so `field_case` does not rewrite
+keys inside substituted argument types, then re-applies `only` and
+`field_aliases` after substitution so they still take effect when the target
+body is a bare type variable (such as `-type opt(T) :: T | undefined.`).
+""".
+-spec apply_ref_args(
+    spectra:type_info(),
+    #sp_user_type_ref{} | #sp_remote_type{},
+    spectra:sp_type(),
+    [spectra:sp_type()],
+    spectra:sp_type_meta()
+) -> spectra:sp_type().
+apply_ref_args(_TypeInfo, Ref, TargetType, [], Meta) ->
+    spectra_type:propagate_params(Ref, apply_ref_meta(TargetType, Meta));
+apply_ref_args(TypeInfo, Ref, TargetType, Args, Meta) ->
+    Target1 = apply_ref_meta(TargetType, Meta),
+    Target2 = spectra_util:apply_args(TypeInfo, Target1, Args),
+    Target3 = apply_ref_meta(Target2, maps:with([only, field_aliases], Meta)),
+    spectra_type:propagate_params(Ref, Target3).
 
 -spec apply_type_parameters(spectra:sp_type(), map()) -> spectra:sp_type().
 apply_type_parameters(Type, #{type_parameters := Params}) ->

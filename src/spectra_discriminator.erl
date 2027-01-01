@@ -245,20 +245,28 @@ strip_deps({error, _} = Err) -> Err.
     runtime | openapi, spectra:type_info(), #sp_union{}, spectra:sp_config()
 ) ->
     none
-    | {runtime | openapi, module(), #sp_union{}, #{spectra:codec_key() => module()}}.
+    | {
+        runtime | openapi,
+        module(),
+        #sp_union{},
+        #{spectra:codec_key() => module()},
+        spectra:field_case()
+    }.
 cache_key(
     Mode,
     TypeInfo,
     #sp_union{meta = #{name := _}} = Union,
     #sp_config{
-        module_types_cache = CacheMode
+        module_types_cache = CacheMode,
+        field_case = FieldCase
     } = Config
 ) when
     CacheMode =:= local; CacheMode =:= persistent
 ->
     case CacheMode =:= persistent orelse spectra_module_types:is_discriminator_cache_active() of
         true ->
-            {Mode, spectra_type_info:get_module(TypeInfo), Union, Config#sp_config.codecs};
+            {Mode, spectra_type_info:get_module(TypeInfo), Union, Config#sp_config.codecs,
+                FieldCase};
         false ->
             none
     end;
@@ -758,7 +766,8 @@ named_ref_for_mode(openapi, Property, _TypeInfo, Member) ->
 
 -spec has_ref_transforms(spectra:sp_type_meta()) -> boolean().
 has_ref_transforms(Meta) ->
-    maps:is_key(only, Meta) orelse maps:is_key(field_aliases, Meta).
+    maps:is_key(only, Meta) orelse maps:is_key(field_aliases, Meta) orelse
+        maps:is_key(field_case, Meta).
 
 -spec resolve_to_object(
     spectra:type_info(),
@@ -795,18 +804,26 @@ resolve_to_object(
         {true, _Deps1} ->
             {error, {member_uses_codec, Property, OrigMember}};
         {false, Deps1} ->
-            #sp_rec{fields = Fields} = Rec0 = spectra_type_info:get_record(CurrTI, RecName),
-            Rec1 = Rec0#sp_rec{fields = spectra_util:record_replace_vars(Fields, FieldTypes)},
-            #sp_rec{} = Rec2 = spectra_abstract_code:apply_ref_meta(Rec1, RefMeta),
+            Rec0 = spectra_type_info:get_record(CurrTI, RecName),
+            #sp_rec{fields = Fields, meta = RecMeta} =
+                Rec1 = spectra_abstract_code:apply_ref_meta(Rec0, RefMeta),
+            ok = spectra_abstract_code:assert_unique_field_names(RecMeta),
+            Rec2 = Rec1#sp_rec{fields = spectra_util:record_replace_vars(Fields, FieldTypes)},
             {ok, CurrTI, Rec2, Deps1}
     end;
 resolve_to_object(
     CurrTI, #sp_type_with_variables{type = Inner}, OrigMember, Property, Config, Visited, Deps
 ) ->
     resolve_to_object(CurrTI, Inner, OrigMember, Property, Config, Visited, Deps);
-resolve_to_object(CurrTI, #sp_map{} = Map, _OrigMember, _Property, _Config, _Visited, Deps) ->
+resolve_to_object(
+    CurrTI, #sp_map{meta = Meta} = Map, _OrigMember, _Property, _Config, _Visited, Deps
+) ->
+    ok = spectra_abstract_code:assert_unique_field_names(Meta),
     {ok, CurrTI, Map, Deps};
-resolve_to_object(CurrTI, #sp_rec{} = Rec, _OrigMember, _Property, _Config, _Visited, Deps) ->
+resolve_to_object(
+    CurrTI, #sp_rec{meta = Meta} = Rec, _OrigMember, _Property, _Config, _Visited, Deps
+) ->
+    ok = spectra_abstract_code:assert_unique_field_names(Meta),
     {ok, CurrTI, Rec, Deps};
 resolve_to_object(_CurrTI, _Other, OrigMember, Property, _Config, _Visited, _Deps) ->
     {error, {member_not_object, Property, OrigMember}}.
@@ -867,10 +884,7 @@ expand_type_ref(
                     #sp_remote_type{} -> spectra_module_types:get(Mod, Config)
                 end,
             Type = spectra_type_info:get_type(TargetTI, Name, Arity),
-            Resolved = spectra_abstract_code:apply_ref_meta(
-                spectra_type:propagate_params(Ref, spectra_util:apply_args(TargetTI, Type, Args)),
-                Meta
-            ),
+            Resolved = spectra_abstract_code:apply_ref_args(TargetTI, Ref, Type, Args, Meta),
             {ok, TargetTI, Resolved, Visited#{Key => true}, Deps1#{Mod => true}}
     end.
 
@@ -1259,7 +1273,7 @@ format_reason({member_not_named_ref, Property, Member}) ->
     );
 format_reason({member_ref_has_transforms, Property, Member}) ->
     io_lib:format(
-        "discriminated union for property ~ts does not allow only or field_aliases "
+        "discriminated union for property ~ts does not allow only, field_aliases, or field_case "
         "on member reference: ~tp",
         [Property, Member]
     );
