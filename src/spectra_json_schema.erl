@@ -38,7 +38,8 @@
     propertyName := binary(),
     mapping := #{binary() => binary()}
 }.
--type config_key() :: {spectra:nil_fields(), boolean(), spectra:unknown_fields()}.
+-type config_key() ::
+    {spectra:nil_fields(), boolean(), spectra:unknown_fields(), spectra:field_case()}.
 -type def_key() :: {ref_key(), config_key()}.
 %% Called only when a definition needs a name, since it can load the type's module.
 -type name_source() :: fun(() -> binary()).
@@ -225,9 +226,10 @@ default_def_name(_Module, TypeRef) ->
 config_key(#sp_config{
     nil_fields = NilFields,
     missing_value_as_null = MissingAsNull,
-    unknown_fields = UnknownFields
+    unknown_fields = UnknownFields,
+    field_case = FieldCase
 }) ->
-    {NilFields, MissingAsNull, UnknownFields}.
+    {NilFields, MissingAsNull, UnknownFields, FieldCase}.
 
 -spec new_state(binary(), #{def_key() => binary()}, #{binary() => true}) -> schema_state().
 new_state(RefPrefix, ComponentNames, UsedNames) ->
@@ -250,23 +252,26 @@ get_ref_names(#schema_state{ref_names = RefNames}) ->
 ) ->
     {json_schema_object(), schema_state()}.
 to_schema_with_state(TypeInfo, Type, Config, State) ->
+    PreparedType = spectra_abstract_code:apply_default_field_case(
+        Type, Config#sp_config.field_case
+    ),
     {Result, State1} =
-        case spectra_type:get_meta(Type) of
+        case spectra_type:get_meta(PreparedType) of
             #{name := TypeRef} ->
                 Module = spectra_type_info:get_module(TypeInfo),
                 RootKey = {Module, TypeRef, [], #{}},
                 expand_ref(
                     RootKey,
                     name_source(TypeInfo, Module, TypeRef, Config),
-                    Type,
+                    PreparedType,
                     Config,
                     State,
-                    fun(St) -> to_schema_for_sp_type(TypeInfo, Type, Config, St) end
+                    fun(St) -> to_schema_for_sp_type(TypeInfo, PreparedType, Config, St) end
                 );
             _ ->
-                to_schema_for_sp_type(TypeInfo, Type, Config, State)
+                to_schema_for_sp_type(TypeInfo, PreparedType, Config, State)
         end,
-    {unwrap_schema(Result, Type), State1}.
+    {unwrap_schema(Result, PreparedType), State1}.
 
 -spec to_inline_schema_with_state(
     spectra:type_info(), spectra:sp_type_or_ref(), spectra:sp_config(), schema_state()
@@ -481,7 +486,7 @@ unwrap_schema(Schema, _Type) ->
 
 -spec structural_meta(spectra:sp_type_meta()) -> spectra:sp_type_meta().
 structural_meta(Meta) ->
-    maps:with([only, field_aliases, parameters], Meta).
+    maps:with([only, field_aliases, field_case, parameters], Meta).
 
 -spec type_ref_to_def_name(spectra:sp_type_reference()) -> binary().
 type_ref_to_def_name({type, TypeName, Arity}) ->
@@ -1177,7 +1182,8 @@ do_to_schema(TypeInfo, #sp_union{types = Types}, Config, State) ->
         end
     end);
 %% Map types
-do_to_schema(TypeInfo, #sp_map{} = Map, Config, State) ->
+do_to_schema(TypeInfo, #sp_map{meta = Meta} = Map, Config, State) ->
+    ok = spectra_abstract_code:assert_unique_field_names(Meta),
     map_fields_to_schema(TypeInfo, spectra_util:drop_struct_field(Map), Config, State);
 %% Record types
 do_to_schema(TypeInfo, #sp_rec{} = RecordInfo, Config, State) ->
@@ -1238,10 +1244,10 @@ resolve_type_ref(
 ) -> {spectra:type_info(), Target :: spectra:sp_type(), Resolved :: spectra:sp_type()}.
 resolve_type_ref(TargetTypeInfo, Ref, Name, Arity, Args, Meta) ->
     Target = spectra_type_info:get_type(TargetTypeInfo, Name, Arity),
-    Resolved = spectra_type:propagate_params(
-        Ref, spectra_util:apply_args(TargetTypeInfo, Target, Args)
+    Resolved = spectra_abstract_code:apply_ref_args(
+        TargetTypeInfo, Ref, Target, Args, Meta
     ),
-    {TargetTypeInfo, Target, spectra_abstract_code:apply_ref_meta(Resolved, Meta)}.
+    {TargetTypeInfo, Target, Resolved}.
 
 -spec expand_type_ref(
     spectra:type_info(),
@@ -1282,11 +1288,12 @@ expand_type_ref(TypeInfo, Ref, {Module, TypeRef}, RefKey, Config, State) ->
 record_ref_to_schema(
     TypeInfo, #sp_rec_ref{record_name = N, field_types = FieldTypes, meta = Meta}, Config, State
 ) ->
-    #sp_rec{fields = Fields} = RecordType0 = spectra_type_info:get_record(TypeInfo, N),
-    RecordType1 = RecordType0#sp_rec{
+    RecordType0 = spectra_type_info:get_record(TypeInfo, N),
+    #sp_rec{fields = Fields} =
+        RecordType1 = spectra_abstract_code:apply_ref_meta(RecordType0, Meta),
+    RecordType = RecordType1#sp_rec{
         fields = spectra_util:record_replace_vars(Fields, FieldTypes)
     },
-    #sp_rec{} = RecordType = spectra_abstract_code:apply_ref_meta(RecordType1, Meta),
     {Schema, State1} = record_to_schema_internal(TypeInfo, RecordType, Config, State),
     case State1#schema_state.discovered of
         undefined ->
@@ -2037,6 +2044,7 @@ record_to_schema_internal(TypeInfo, #sp_rec{} = Record, Config, State) ->
 -spec record_fields_to_schema(spectra:type_info(), #sp_rec{}, spectra:sp_config(), schema_state()) ->
     {json_schema_object(), schema_state()}.
 record_fields_to_schema(TypeInfo, #sp_rec{fields = Fields, meta = Meta}, Config, State) ->
+    ok = spectra_abstract_code:assert_unique_field_names(Meta),
     FilteredFields =
         case Meta of
             #{only := Only} -> [F || #sp_rec_field{name = N} = F <- Fields, lists:member(N, Only)];

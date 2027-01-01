@@ -110,6 +110,7 @@
     nil_fields = omit_or_null :: spectra:nil_fields(),
     float_decoding = allow_integers :: spectra:float_decoding(),
     unknown_fields = ignore :: spectra:unknown_fields(),
+    field_case = none :: spectra:field_case(),
     %% false for an OpenAPI parameter or header, whose value is never JSON null:
     %% a union with the missing value then gets the schema of its other members.
     missing_value_as_null = true :: boolean()
@@ -121,5 +122,6 @@
     types = #{} :: #{spectra_type_info:type_key() => spectra:sp_type()},
     records = #{} :: #{atom() => #sp_rec{}},
     functions = #{} :: #{spectra_type_info:function_key() => [#sp_function_spec{}]},
-    implements_codec = false :: boolean()
+    implements_codec = false :: boolean(),
+    field_case = none :: spectra:field_case()
 }).

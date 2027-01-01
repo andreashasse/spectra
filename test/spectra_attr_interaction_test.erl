@@ -54,6 +54,23 @@
 -spectra(#{only => [first_name, email]}).
 -type only_cannot_expand() :: spectra_attr_interaction_base:t_only().
 
+%% field_case overrides across definition site and alias site.
+-spectra(#{field_case => none}).
+-type camel_overridden_to_none() :: spectra_attr_interaction_base:t_camel().
+
+-spectra(#{field_case => camel}).
+-type none_overridden_to_camel() :: spectra_attr_interaction_base:t_none().
+
+%% field_case + field_aliases across definition site and alias site.
+-spectra(#{field_case => camel}).
+-type def_alias_ref_camel() :: spectra_attr_interaction_base:t().
+
+-spectra(#{field_aliases => #{first_name => <<"given">>}}).
+-type def_camel_ref_alias() :: spectra_attr_interaction_base:t_camel().
+
+-spectra(#{field_case => none}).
+-type def_camel_alias_ref_none() :: spectra_attr_interaction_base:t_camel_with_alias().
+
 %% ---------------------------------------------------------------------------
 %% field_aliases merge tests
 %% ---------------------------------------------------------------------------
@@ -213,3 +230,59 @@ record_only_intersection_test() ->
         },
         Schema
     ).
+
+%% ---------------------------------------------------------------------------
+%% field_case interaction tests
+%% ---------------------------------------------------------------------------
+
+assert_field_case_roundtrip(TypeName, Value, Expected) ->
+    ?assertEqual(
+        {ok, Expected},
+        spectra:encode(json, ?MODULE, {type, TypeName, 0}, Value, [pre_encoded])
+    ),
+    ?assertEqual(
+        {ok, Value},
+        spectra:decode(json, ?MODULE, {type, TypeName, 0}, Expected, [pre_decoded])
+    ),
+    #{properties := Props} = spectra:schema(json_schema, ?MODULE, {type, TypeName, 0}, [
+        pre_encoded
+    ]),
+    ?assertEqual(lists:sort(maps:keys(Expected)), lists:sort(maps:keys(Props))).
+
+field_case_camel_overridden_to_none_test() ->
+    Value = #{first_name => <<"Alice">>, last_name => <<"Smith">>, email => <<"a@b">>},
+    Expected = #{
+        <<"first_name">> => <<"Alice">>,
+        <<"last_name">> => <<"Smith">>,
+        <<"email">> => <<"a@b">>
+    },
+    assert_field_case_roundtrip(camel_overridden_to_none, Value, Expected).
+
+field_case_none_overridden_to_camel_test() ->
+    Value = #{first_name => <<"Alice">>, last_name => <<"Smith">>},
+    Expected = #{<<"firstName">> => <<"Alice">>, <<"lastName">> => <<"Smith">>},
+    assert_field_case_roundtrip(none_overridden_to_camel, Value, Expected).
+
+field_case_def_alias_ref_camel_test() ->
+    Value = #{first_name => <<"Alice">>, last_name => <<"Smith">>, email => <<"a@b">>},
+    %% Base aliases first_name => "firstName"; ref applies camel to remaining fields.
+    Expected = #{
+        <<"firstName">> => <<"Alice">>,
+        <<"lastName">> => <<"Smith">>,
+        <<"email">> => <<"a@b">>
+    },
+    assert_field_case_roundtrip(def_alias_ref_camel, Value, Expected).
+
+field_case_def_camel_ref_alias_test() ->
+    Value = #{first_name => <<"Alice">>, last_name => <<"Smith">>, email => <<"a@b">>},
+    Expected = #{
+        <<"given">> => <<"Alice">>,
+        <<"lastName">> => <<"Smith">>,
+        <<"email">> => <<"a@b">>
+    },
+    assert_field_case_roundtrip(def_camel_ref_alias, Value, Expected).
+
+field_case_def_camel_alias_ref_none_preserves_alias_test() ->
+    Value = #{first_name => <<"Alice">>, last_name => <<"Smith">>},
+    Expected = #{<<"fn">> => <<"Alice">>, <<"last_name">> => <<"Smith">>},
+    assert_field_case_roundtrip(def_camel_alias_ref_none, Value, Expected).

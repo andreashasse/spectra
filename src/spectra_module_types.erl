@@ -31,26 +31,29 @@
 %% API
 
 -doc """
-Resolves type information for `Module` using the cache mode from `Config`.
+Resolves type information for `Module` using the cache mode and default
+`field_case` policy from `Config`.
 
-When `Config#sp_config.module_types_cache` is `persistent` the result is
-cached in `persistent_term` and returned on subsequent calls without
-re-extracting the abstract code.
+When `Config#sp_config.module_types_cache` is `persistent` the prepared result
+is cached in `persistent_term` alongside `field_case` and returned on subsequent
+calls without re-extracting abstract code or regenerating field names.
 
-When the cache mode is `local` the result is cached in the process dictionary
-under a single key `{spectra_module_types, local_cache}` which holds a map of
-`#{module() => type_info()}`. Wrap top-level operations in `with_local_cache/2`
-so nested calls reuse the cache and only the outermost call clears it.
+When the cache mode is `local` the prepared result is cached in the process
+dictionary under a single key `{spectra_module_types, local_cache}` which holds
+a map of `#{module() => type_info()}`. Wrap top-level
+operations in `with_local_cache/2` so nested calls reuse the cache and only the
+outermost call clears it.
 
-When the cache mode is `none` type information is always re-extracted.
+When the cache mode is `none` type information is always re-extracted and
+prepared.
 """.
 -spec get(Module :: module(), Config :: spectra:sp_config()) -> spectra:type_info().
-get(Module, #sp_config{module_types_cache = persistent}) ->
-    persistent_cached_type_info(Module);
-get(Module, #sp_config{module_types_cache = local}) ->
-    local_cached_type_info(Module);
-get(Module, #sp_config{module_types_cache = none}) ->
-    fetch_type_info(Module).
+get(Module, #sp_config{module_types_cache = persistent, field_case = FieldCase}) ->
+    persistent_cached_type_info(Module, FieldCase);
+get(Module, #sp_config{module_types_cache = local, field_case = FieldCase}) ->
+    local_cached_type_info(Module, FieldCase);
+get(Module, #sp_config{module_types_cache = none, field_case = FieldCase}) ->
+    fetch_and_prepare_type_info(Module, FieldCase).
 
 -doc "Returns `true` if `TypeInfo` is the persistently cached `type_info()` for `Module`.".
 -spec is_persistent(Module :: module(), TypeInfo :: spectra:type_info()) -> boolean().
@@ -164,32 +167,39 @@ with_discriminator_cache(Fun) ->
 
 %% INTERNAL
 
--spec persistent_cached_type_info(Module :: module()) -> spectra:type_info().
-persistent_cached_type_info(Module) ->
-    case pers_type(Module) of
+-spec persistent_cached_type_info(Module :: module(), FieldCase :: spectra:field_case()) ->
+    spectra:type_info().
+persistent_cached_type_info(Module, FieldCase) ->
+    case pers_type(Module, FieldCase) of
         {ok, TypeInfo} ->
             TypeInfo;
         error ->
-            TypeInfo = fetch_type_info(Module),
+            TypeInfo = fetch_and_prepare_type_info(Module, FieldCase),
             pers_types_set(Module, TypeInfo),
             TypeInfo
     end.
 
--spec local_cached_type_info(Module :: module()) -> spectra:type_info().
-local_cached_type_info(Module) ->
+-spec local_cached_type_info(Module :: module(), FieldCase :: spectra:field_case()) ->
+    spectra:type_info().
+local_cached_type_info(Module, FieldCase) ->
     Cache =
         case erlang:get(?LOCAL_CACHE_KEY) of
             undefined -> #{};
             Map -> Map
         end,
     case Cache of
-        #{Module := TypeInfo} ->
+        #{Module := #type_info{field_case = FieldCase} = TypeInfo} ->
             TypeInfo;
         #{} ->
-            TypeInfo = fetch_type_info(Module),
+            TypeInfo = fetch_and_prepare_type_info(Module, FieldCase),
             erlang:put(?LOCAL_CACHE_KEY, Cache#{Module => TypeInfo}),
             TypeInfo
     end.
+
+-spec fetch_and_prepare_type_info(Module :: module(), FieldCase :: spectra:field_case()) ->
+    spectra:type_info().
+fetch_and_prepare_type_info(Module, FieldCase) ->
+    spectra_abstract_code:apply_default_field_case_to_type_info(fetch_type_info(Module), FieldCase).
 
 -spec fetch_type_info(Module :: module()) -> spectra:type_info().
 fetch_type_info(Module) ->
@@ -206,11 +216,12 @@ fetch_type_info(Module) ->
             spectra_abstract_code:types_in_module(Module)
     end.
 
--spec pers_type(Module :: module()) -> {ok, spectra:type_info()} | error.
-pers_type(Module) ->
+-spec pers_type(Module :: module(), FieldCase :: spectra:field_case()) ->
+    {ok, spectra:type_info()} | error.
+pers_type(Module, FieldCase) ->
     case persistent_term:get({?MODULE, pers_types, Module}, undefined) of
-        undefined -> error;
-        TypeInfo -> {ok, TypeInfo}
+        #type_info{field_case = FieldCase} = TypeInfo -> {ok, TypeInfo};
+        _ -> error
     end.
 
 -spec pers_types_set(Module :: module(), TypeInfo :: spectra:type_info()) -> ok.

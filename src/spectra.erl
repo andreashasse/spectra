@@ -52,6 +52,8 @@
     parameters => term(),
     only => [atom()],
     field_aliases => #{atom() | integer() => binary()},
+    field_case => field_case(),
+    duplicate_json_name => binary(),
     discriminator => discriminator(),
     component_name => binary()
 }.
@@ -153,6 +155,30 @@ Maps with typed fields keep their value-schema `additionalProperties`. Under
 Schema cannot express). OpenAPI generation follows the application setting.
 """.
 -type unknown_fields() :: ignore | reject.
+-doc """
+Naming policy applied to atom field names in records and maps. Set it per type
+or record with `-spectra(#{field_case => Value})`, or as an application setting
+with `{spectra, [{field_case, Value}]}`.
+
+- `none` (the default): field names stay `atom_to_binary(Name, utf8)` unchanged.
+  Setting `field_case => none` on a type or record opts it out of an app-env
+  `camel` setting.
+- `camel`: converts snake_case atom field names to camelCase (for example
+  `user_id` to `<<"userId">>`), preserving leading/trailing underscores and
+  leaving integer keys unchanged. Explicit `field_aliases` always win over
+  `field_case`.
+
+Precedence is `field_aliases > per-type field_case > app-env field_case > none`.
+With `module_types_cache = persistent`, app-env `field_case` and direct
+`-record(...)` or `-type t() :: #{...}` annotations compute field names once
+on cache fill or extraction. Annotating a type or record reference alias (such
+as `-type user() :: #user{}`) re-applies `field_case` when the reference is
+resolved. A `type_info()` passed directly is transformed on each call when the
+setting is `camel`, unless it is already prepared. Treat the app-env `field_case` setting
+as boot-time configuration, because changing it at runtime replaces
+`persistent_term` entries.
+""".
+-type field_case() :: none | camel.
 -type binary_string_decode_opts() :: map().
 -type binary_string_encode_opts() :: map().
 -doc """
@@ -222,6 +248,7 @@ Return type for codec `decode/4` callbacks. See `spectra_codec`.
     nil_fields/0,
     float_decoding/0,
     unknown_fields/0,
+    field_case/0,
     schema_option/0,
     sp_config/0
 ]).
@@ -333,7 +360,15 @@ do_decode(Format, TypeInfo, {record, _} = TypeRef, Data, Options, Config) ->
     SpType = resolve_type_ref(TypeInfo, TypeRef),
     decode_with_codec(Format, TypeInfo, {ok, TypeRef}, SpType, Data, Options, Config);
 do_decode(Format, TypeInfo, SpType, Data, Options, Config) ->
-    decode_with_codec(Format, TypeInfo, type_ref_from_meta(SpType), SpType, Data, Options, Config).
+    decode_with_codec(
+        Format,
+        TypeInfo,
+        type_ref_from_meta(SpType),
+        with_default_field_case(SpType, Config),
+        Data,
+        Options,
+        Config
+    ).
 
 -spec decode_with_codec(
     Format :: atom(),
@@ -517,7 +552,15 @@ do_encode(Format, TypeInfo, {record, _} = TypeRef, Data, Options, Config) ->
     SpType = resolve_type_ref(TypeInfo, TypeRef),
     encode_with_codec(Format, TypeInfo, {ok, TypeRef}, SpType, Data, Options, Config);
 do_encode(Format, TypeInfo, SpType, Data, Options, Config) ->
-    encode_with_codec(Format, TypeInfo, type_ref_from_meta(SpType), SpType, Data, Options, Config).
+    encode_with_codec(
+        Format,
+        TypeInfo,
+        type_ref_from_meta(SpType),
+        with_default_field_case(SpType, Config),
+        Data,
+        Options,
+        Config
+    ).
 
 -spec encode_with_codec(
     Format :: atom(),
@@ -735,17 +778,21 @@ do_schema(Format, TypeInfo, {type, _, _} = TypeRef, Options, Config) ->
 do_schema(Format, TypeInfo, {record, _} = TypeRef, Options, Config) ->
     do_schema_ref(Format, TypeInfo, TypeRef, Options, Config);
 do_schema(json_schema, TypeInfo, SpType, Options, Config) ->
+    PreparedType = with_default_field_case(SpType, Config),
     SchemaMap =
         case type_ref_from_meta(SpType) of
-            {ok, TypeRef} -> maybe_codec_schema(json_schema, TypeInfo, TypeRef, SpType, Config);
-            error -> default_schema(json_schema, TypeInfo, SpType, Config)
+            {ok, TypeRef} ->
+                maybe_codec_schema(json_schema, TypeInfo, TypeRef, PreparedType, Config);
+            error ->
+                default_schema(json_schema, TypeInfo, PreparedType, Config)
         end,
     finalize_schema(json_schema, spectra_json_schema:add_schema_version(SchemaMap), Options);
 do_schema(Format, TypeInfo, SpType, Options, Config) ->
+    PreparedType = with_default_field_case(SpType, Config),
     SchemaMap =
         case type_ref_from_meta(SpType) of
-            {ok, TypeRef} -> maybe_codec_schema(Format, TypeInfo, TypeRef, SpType, Config);
-            error -> default_schema(Format, TypeInfo, SpType, Config)
+            {ok, TypeRef} -> maybe_codec_schema(Format, TypeInfo, TypeRef, PreparedType, Config);
+            error -> default_schema(Format, TypeInfo, PreparedType, Config)
         end,
     finalize_schema(Format, SchemaMap, Options).
 
@@ -761,6 +808,10 @@ do_schema_ref(Format, TypeInfo, TypeRef, Options, Config) ->
     SpType = resolve_type_ref(TypeInfo, TypeRef),
     SchemaMap = maybe_codec_schema(Format, TypeInfo, TypeRef, SpType, Config),
     finalize_schema(Format, SchemaMap, Options).
+
+-spec with_default_field_case(sp_type(), sp_config()) -> sp_type().
+with_default_field_case(SpType, #sp_config{field_case = FieldCase}) ->
+    spectra_abstract_code:apply_default_field_case(SpType, FieldCase).
 
 -spec type_ref_from_meta(sp_type()) -> {ok, sp_type_reference()} | error.
 type_ref_from_meta(SpType) ->
@@ -779,8 +830,12 @@ with_type_info(ModuleOrTypeInfo, Config, Fun) ->
         spectra_module_types:with_local_cache(Config, fun() ->
             TypeInfo =
                 case is_atom(ModuleOrTypeInfo) of
-                    true -> spectra_module_types:get(ModuleOrTypeInfo, Config);
-                    false -> ModuleOrTypeInfo
+                    true ->
+                        spectra_module_types:get(ModuleOrTypeInfo, Config);
+                    false ->
+                        spectra_abstract_code:apply_default_field_case_to_type_info(
+                            ModuleOrTypeInfo, Config#sp_config.field_case
+                        )
                 end,
             Fun(TypeInfo)
         end)
@@ -820,7 +875,8 @@ get_config() ->
         float_decoding = valid_float_decoding(
             application:get_env(spectra, float_decoding, allow_integers)
         ),
-        unknown_fields = valid_unknown_fields(application:get_env(spectra, unknown_fields, ignore))
+        unknown_fields = valid_unknown_fields(application:get_env(spectra, unknown_fields, ignore)),
+        field_case = valid_field_case(application:get_env(spectra, field_case, none))
     }.
 
 -spec valid_module_types_cache(term()) -> module_types_cache().
@@ -844,6 +900,11 @@ valid_float_decoding(Value) -> erlang:error({invalid_config, float_decoding, Val
 valid_unknown_fields(ignore) -> ignore;
 valid_unknown_fields(reject) -> reject;
 valid_unknown_fields(Value) -> erlang:error({invalid_config, unknown_fields, Value}).
+
+-spec valid_field_case(term()) -> field_case().
+valid_field_case(none) -> none;
+valid_field_case(camel) -> camel;
+valid_field_case(Value) -> erlang:error({invalid_config, field_case, Value}).
 
 -doc """
 Formats the `badarg` errors raised by `encode/5` for an invalid `nil_fields`

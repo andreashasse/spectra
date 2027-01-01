@@ -14,9 +14,9 @@ tracks whether the owning module implements the `spectra_codec` behaviour.
 
 -ignore_xref([find_function/3, new/2]).
 
--export([new/2, get_module/1]).
--export([add_type/4, find_type/3, get_type/3]).
--export([add_record/3, find_record/2, get_record/2]).
+-export([new/2, get_module/1, get_field_case/1, set_field_case/2]).
+-export([add_type/4, find_type/3, get_type/3, map_types/2]).
+-export([add_record/3, find_record/2, get_record/2, map_records/2]).
 -export([add_function/4, find_function/3]).
 -export([find_local_codec/1]).
 
@@ -34,6 +34,14 @@ new(Module, ImplementsCodec) ->
 -doc "Returns the module atom that this `type_info()` was built for.".
 -spec get_module(type_info()) -> module().
 get_module(#type_info{module = M}) -> M.
+
+-doc "Returns the default `field_case` policy already applied to this `type_info()`.".
+-spec get_field_case(type_info()) -> spectra:field_case().
+get_field_case(#type_info{field_case = FC}) -> FC.
+
+-doc "Records the default `field_case` policy applied to this `type_info()`.".
+-spec set_field_case(type_info(), spectra:field_case()) -> type_info().
+set_field_case(#type_info{} = TypeInfo, FC) -> TypeInfo#type_info{field_case = FC}.
 
 -doc "Registers a named type in `TypeInfo`. Called during module analysis.".
 -spec add_type(type_info(), atom(), arity(), spectra:sp_type()) -> type_info().
@@ -55,6 +63,11 @@ get_type(#type_info{types = Types}, Name, Arity) ->
             erlang:error({type_not_found, Name, Arity})
     end.
 
+-doc "Transforms every named type in `TypeInfo` using `Fun`.".
+-spec map_types(fun((spectra:sp_type()) -> spectra:sp_type()), type_info()) -> type_info().
+map_types(Fun, #type_info{types = Types} = TypeInfo) ->
+    TypeInfo#type_info{types = maps:map(fun(_Key, Type) -> Fun(Type) end, Types)}.
+
 -doc "Registers a record type in `TypeInfo`. Called during module analysis.".
 -spec add_record(type_info(), atom(), #sp_rec{}) -> type_info().
 add_record(#type_info{records = Records} = TypeInfo, Name, Record) ->
@@ -74,6 +87,11 @@ get_record(#type_info{records = Records}, Name) ->
         #{} ->
             erlang:error({record_not_found, Name})
     end.
+
+-doc "Transforms every record definition in `TypeInfo` using `Fun`.".
+-spec map_records(fun((#sp_rec{}) -> #sp_rec{}), type_info()) -> type_info().
+map_records(Fun, #type_info{records = Records} = TypeInfo) ->
+    TypeInfo#type_info{records = maps:map(fun(_Name, Record) -> Fun(Record) end, Records)}.
 
 -doc "Registers a function's spec list in `TypeInfo`. Called during module analysis.".
 -spec add_function(type_info(), atom(), arity(), [spectra:sp_function_spec()]) ->
