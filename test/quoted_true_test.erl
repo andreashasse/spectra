@@ -1,10 +1,10 @@
--module(stored_true_test).
+-module(quoted_true_test).
 
 -include_lib("eunit/include/eunit.hrl").
 
 -compile(nowarn_unused_type).
 
--type consent() :: #{accepted := stored_true_codec:yes() | undefined}.
+-type consent() :: #{accepted := quoted_true_codec:yes() | undefined}.
 -type plain() :: #{accepted := true | undefined}.
 
 decodes_both_forms_test() ->

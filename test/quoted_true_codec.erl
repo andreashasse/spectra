@@ -1,4 +1,4 @@
--module(stored_true_codec).
+-module(quoted_true_codec).
 -behaviour(spectra_codec).
 
 -export([encode/6, decode/6, schema/5]).
