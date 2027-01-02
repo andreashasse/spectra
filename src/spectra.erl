@@ -115,6 +115,7 @@ schema generation.
     pre_decoded
     | {pre_decoded, boolean()}
     | {float_decoding, float_decoding()}
+    | {quoted_booleans, quoted_booleans()}
     | {unknown_fields, unknown_fields()}.
 -type encode_option() :: pre_encoded | {pre_encoded, boolean()} | {nil_fields, omit | null}.
 -type schema_option() ::
@@ -157,6 +158,19 @@ How decoding handles whole numbers for `float()`, in all formats. Set it with
 Encoding `float()` always requires an Erlang float regardless of this setting.
 """.
 -type float_decoding() :: allow_integers | strict.
+-doc """
+How decoding JSON handles the strings `"true"` and `"false"` for `boolean()` and
+the literal types `true` and `false`. Set it with
+`{spectra, [{quoted_booleans, Value}]}` or per call via `decode/5`.
+
+- `reject` (the default): only JSON booleans are accepted.
+- `accept`: the strings `"true"` and `"false"` are also accepted. Because union
+  members are tried in declaration order, `boolean() | binary()` decodes
+  `"true"` as `true`, and `binary() | boolean()` decodes it as `<<"true">>`.
+
+Encoding always writes JSON booleans, and schemas do not list the strings.
+""".
+-type quoted_booleans() :: accept | reject.
 -doc """
 How unknown object keys are handled when decoding JSON objects and generating
 JSON Schemas / OpenAPI schemas. Set it with `{spectra, [{unknown_fields, Value}]}`,
@@ -266,6 +280,7 @@ Return type for codec `decode/6` callbacks. See `spectra_codec`.
     module_types_cache/0,
     nil_fields/0,
     float_decoding/0,
+    quoted_booleans/0,
     unknown_fields/0,
     field_case/0,
     schema_option/0,
@@ -319,6 +334,10 @@ Accepts an options list. Supported options:
   numbers for `float()` for this call only (nested values included). Overrides the
   `float_decoding` application setting (see `t:float_decoding/0`). Raises `badarg`
   when the value is not `allow_integers` or `strict`.
+- `{quoted_booleans, accept | reject}`: Whether decoding JSON accepts the strings
+  `"true"` and `"false"` as booleans, for this call only. Overrides the
+  `quoted_booleans` application setting (see `t:quoted_booleans/0`). Raises
+  `badarg` when the value is not `accept` or `reject`.
 - `{unknown_fields, ignore | reject}`: Overrides the `unknown_fields` application
   setting for this call only (see `t:unknown_fields/0`). Raises `badarg` when the
   value is not `ignore` or `reject`. The error's stack frame holds the arity
@@ -353,11 +372,13 @@ decode(Format, ModuleOrTypeInfo, TypeOrRef, Data, Options) ->
     end).
 
 -spec decode_config(sp_config(), [decode_option()]) ->
-    {ok, sp_config()} | {error, {float_decoding | unknown_fields, {invalid_option, term()}}}.
+    {ok, sp_config()}
+    | {error, {float_decoding | quoted_booleans | unknown_fields, {invalid_option, term()}}}.
 decode_config(Config, Options) ->
-    case unknown_fields_config(Config, Options) of
-        {ok, NewConfig} -> float_decoding_config(NewConfig, Options);
-        {error, _} = Err -> Err
+    maybe
+        {ok, Config1} ?= unknown_fields_config(Config, Options),
+        {ok, Config2} ?= float_decoding_config(Config1, Options),
+        quoted_booleans_config(Config2, Options)
     end.
 
 -spec do_decode(
@@ -883,6 +904,16 @@ float_decoding_config(Config, Options) ->
             {error, {float_decoding, {invalid_option, Value}}}
     end.
 
+-spec quoted_booleans_config(sp_config(), [decode_option()]) ->
+    {ok, sp_config()} | {error, {quoted_booleans, {invalid_option, term()}}}.
+quoted_booleans_config(Config, Options) ->
+    case proplists:get_value(quoted_booleans, Options, Config#sp_config.quoted_booleans) of
+        Value when Value =:= accept; Value =:= reject ->
+            {ok, Config#sp_config{quoted_booleans = Value}};
+        Value ->
+            {error, {quoted_booleans, {invalid_option, Value}}}
+    end.
+
 -spec get_config() -> sp_config().
 get_config() ->
     #sp_config{
@@ -893,6 +924,9 @@ get_config() ->
         nil_fields = valid_nil_fields(application:get_env(spectra, nil_fields, omit_or_null)),
         float_decoding = valid_float_decoding(
             application:get_env(spectra, float_decoding, allow_integers)
+        ),
+        quoted_booleans = valid_quoted_booleans(
+            application:get_env(spectra, quoted_booleans, reject)
         ),
         unknown_fields = valid_unknown_fields(application:get_env(spectra, unknown_fields, ignore)),
         field_case = valid_field_case(application:get_env(spectra, field_case, none))
@@ -915,6 +949,11 @@ valid_float_decoding(allow_integers) -> allow_integers;
 valid_float_decoding(strict) -> strict;
 valid_float_decoding(Value) -> erlang:error({invalid_config, float_decoding, Value}).
 
+-spec valid_quoted_booleans(term()) -> quoted_booleans().
+valid_quoted_booleans(accept) -> accept;
+valid_quoted_booleans(reject) -> reject;
+valid_quoted_booleans(Value) -> erlang:error({invalid_config, quoted_booleans, Value}).
+
 -spec valid_unknown_fields(term()) -> unknown_fields().
 valid_unknown_fields(ignore) -> ignore;
 valid_unknown_fields(reject) -> reject;
@@ -927,10 +966,10 @@ valid_field_case(Value) -> erlang:error({invalid_config, field_case, Value}).
 
 -doc """
 Formats the `badarg` errors raised by `encode/5` for an invalid `nil_fields`
-option, by `decode/5` for an invalid `float_decoding` option, and by `decode/5`
-and `schema/4` for an invalid `unknown_fields` option. Also formats the `badarg`
-that all three raise for an invalid discriminated union. Called by `erl_error`
-and by Elixir to build the error message.
+option, by `decode/5` for an invalid `float_decoding` or `quoted_booleans`
+option, and by `decode/5` and `schema/4` for an invalid `unknown_fields` option.
+Also formats the `badarg` that all three raise for an invalid discriminated union.
+Called by `erl_error` and by Elixir to build the error message.
 """.
 -spec format_error(Reason :: term(), StackTrace :: erlang:stacktrace()) ->
     #{pos_integer() | general => unicode:chardata()}.
@@ -943,7 +982,8 @@ format_error(badarg, [{_M, _F, Arity, Info} | _]) when is_integer(Arity), Arity 
             #{Arity => format_cause(Cause)}
     end.
 
--spec format_cause({nil_fields | float_decoding | unknown_fields, term()}) -> unicode:chardata().
+-spec format_cause({nil_fields | float_decoding | quoted_booleans | unknown_fields, term()}) ->
+    unicode:chardata().
 format_cause({nil_fields, null_with_omit_setting}) ->
     <<
         "{nil_fields, null} is not allowed when the nil_fields setting is omit, "
@@ -960,6 +1000,8 @@ format_cause({float_decoding, {invalid_option, Value}}) ->
     io_lib:format(
         "the float_decoding option must be allow_integers or strict, got: ~tp", [Value]
     );
+format_cause({quoted_booleans, {invalid_option, Value}}) ->
+    io_lib:format("the quoted_booleans option must be accept or reject, got: ~tp", [Value]);
 format_cause({unknown_fields, {invalid_option, Value}}) ->
     io_lib:format("the unknown_fields option must be ignore or reject, got: ~tp", [Value]).
 
