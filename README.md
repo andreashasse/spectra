@@ -947,6 +947,33 @@ The behavior depends on whether fields are mandatory (`:=`) or optional (`=>`):
 - In standalone JSON Schemas, single `true` / `false` literals emit `{"enum": [true]}` / `{"enum": [false]}`, while `true | false` emits `{"type": "boolean", "enum": [true, false]}`.
 - Typed atom/boolean literal map keys (such as `#{true | false => binary()}` or `#{nil | active => binary()}`) match their JSON string key forms and emit string `enum` values under `propertyNames`. Integer literal keys in typed maps decode from their string key forms, but raise `{type_not_supported, Field}` in JSON Schema generation.
 
+#### Stored literal booleans
+
+Spectra 0.17 and earlier wrote a literal type such as `true | undefined` as the string `"true"`. To read stored JSON that has such strings, give the literal a codec that reads both forms:
+
+```erlang
+-module(stored_true_codec).
+-behaviour(spectra_codec).
+
+-export([encode/6, decode/6, schema/5]).
+
+-type yes() :: true.
+-export_type([yes/0]).
+
+encode(_Format, _CallerTypeInfo, _TargetTypeRef, _TargetType, _Data, _Config) ->
+    continue.
+
+decode(json, _CallerTypeInfo, {type, yes, 0}, _TargetType, <<"true">>, _Config) ->
+    {ok, true};
+decode(_Format, _CallerTypeInfo, _TargetTypeRef, _TargetType, _Input, _Config) ->
+    continue.
+
+schema(_Format, _CallerTypeInfo, _TargetTypeRef, _TargetType, _Config) ->
+    continue.
+```
+
+Use `stored_true_codec:yes() | undefined` in place of `true | undefined`. Spectra 0.17 reads both forms, so old and new code can run at the same time. Convert the stored values, then remove the codec.
+
 ### Recursive Types
 
 Recursive types work in JSON Schema and OpenAPI. They are placed in `$defs` or `components/schemas` and referenced with `$ref`. Two forms raise `{type_not_supported, Type}`: types whose arguments grow on each step (`grow(T) :: #{n => grow([T])}`), and aliases that only point to each other (`a() :: b()`, `b() :: a()`).
