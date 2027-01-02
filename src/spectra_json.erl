@@ -804,7 +804,7 @@ do_from_json(
     _TypeInfo,
     #sp_literal{value = Literal, binary_value = BinaryLiteral},
     BinaryLiteral,
-    #sp_config{quoted_booleans = true}
+    #sp_config{decode_quoted_booleans = true}
 ) when is_boolean(Literal) ->
     {ok, Literal};
 do_from_json(_TypeInfo, #sp_literal{} = Type, Value, _Config) ->
@@ -944,9 +944,9 @@ check_type_from_json(atom, Json, _Config) when is_binary(Json) ->
     end;
 check_type_from_json(float, Json, Config) ->
     spectra_util:decode_float(Json, Config);
-check_type_from_json(boolean, <<"true">>, #sp_config{quoted_booleans = true}) ->
+check_type_from_json(boolean, <<"true">>, #sp_config{decode_quoted_booleans = true}) ->
     {true, true};
-check_type_from_json(boolean, <<"false">>, #sp_config{quoted_booleans = true}) ->
+check_type_from_json(boolean, <<"false">>, #sp_config{decode_quoted_booleans = true}) ->
     {true, false};
 check_type_from_json(map, Json, _Config) when is_map(Json) ->
     {true, Json};

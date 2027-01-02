@@ -24,13 +24,13 @@
 
 -record(user, {active :: boolean(), consent :: true | undefined}).
 
--define(ACCEPT, [{quoted_booleans, true}]).
--define(REJECT, [{quoted_booleans, false}]).
+-define(ACCEPT, [{decode_quoted_booleans, true}]).
+-define(REJECT, [{decode_quoted_booleans, false}]).
 
 with_setting(Value, Tests) ->
     {setup,
         fun() ->
-            Previous = application:get_env(spectra, quoted_booleans),
+            Previous = application:get_env(spectra, decode_quoted_booleans),
             ok = set(Value),
             Previous
         end,
@@ -39,15 +39,15 @@ with_setting(Value, Tests) ->
             ({ok, Previous}) -> ok = set(Previous)
         end, Tests}.
 
-set(unset) -> application:unset_env(spectra, quoted_booleans);
-set(Value) -> application:set_env(spectra, quoted_booleans, Value).
+set(unset) -> application:unset_env(spectra, decode_quoted_booleans);
+set(Value) -> application:set_env(spectra, decode_quoted_booleans, Value).
 
 quoted_booleans_test_() ->
     [
         with_setting(unset, [
             fun() -> rejects([]) end,
             fun() -> accepts(?ACCEPT) end,
-            fun() -> accepts([quoted_booleans]) end,
+            fun() -> accepts([decode_quoted_booleans]) end,
             fun accept_keeps_other_values/0,
             fun accept_works_with_pre_decoded_and_type_info/0,
             fun accept_combines_with_other_options/0,
@@ -181,7 +181,8 @@ encode_and_schema_do_not_change() ->
 
 invalid_setting_raises_invalid_config() ->
     ?assertError(
-        {invalid_config, quoted_booleans, bogus}, spectra:decode(json, ?MODULE, flag, ~b(true))
+        {invalid_config, decode_quoted_booleans, bogus},
+        spectra:decode(json, ?MODULE, flag, ~b(true))
     ).
 
 invalid_option_raises_badarg() ->
@@ -194,12 +195,12 @@ invalid_option_raises_badarg() ->
                 ?assertMatch([{spectra, decode, 5, _} | _], Stacktrace),
                 #{5 := Message} = spectra:format_error(badarg, Stacktrace),
                 ?assertEqual(
-                    "the quoted_booleans option must be true or false, got: " ++ Got,
+                    "the decode_quoted_booleans option must be true or false, got: " ++ Got,
                     unicode:characters_to_list(Message)
                 )
         end
      || {Options, Got} <- [
-            {[{quoted_booleans, bogus}], "bogus"},
-            {[{quoted_booleans, undefined}], "undefined"}
+            {[{decode_quoted_booleans, bogus}], "bogus"},
+            {[{decode_quoted_booleans, undefined}], "undefined"}
         ]
     ].

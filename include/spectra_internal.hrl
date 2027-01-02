@@ -115,7 +115,7 @@
     codecs = #{} :: #{spectra:codec_key() => module()},
     nil_fields = omit_or_null :: spectra:nil_fields(),
     float_decoding = allow_integers :: spectra:float_decoding(),
-    quoted_booleans = false :: boolean(),
+    decode_quoted_booleans = false :: boolean(),
     unknown_fields = ignore :: spectra:unknown_fields(),
     field_case = none :: spectra:field_case(),
     %% false for an OpenAPI parameter or header, whose value is never JSON null:
