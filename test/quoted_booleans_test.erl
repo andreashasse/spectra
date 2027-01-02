@@ -24,8 +24,8 @@
 
 -record(user, {active :: boolean(), consent :: true | undefined}).
 
--define(ACCEPT, [{quoted_booleans, accept}]).
--define(REJECT, [{quoted_booleans, reject}]).
+-define(ACCEPT, [{quoted_booleans, true}]).
+-define(REJECT, [{quoted_booleans, false}]).
 
 with_setting(Value, Tests) ->
     {setup,
@@ -47,6 +47,7 @@ quoted_booleans_test_() ->
         with_setting(unset, [
             fun() -> rejects([]) end,
             fun() -> accepts(?ACCEPT) end,
+            fun() -> accepts([quoted_booleans]) end,
             fun accept_keeps_other_values/0,
             fun accept_works_with_pre_decoded_and_type_info/0,
             fun accept_combines_with_other_options/0,
@@ -54,11 +55,11 @@ quoted_booleans_test_() ->
             fun encode_and_schema_do_not_change/0,
             fun invalid_option_raises_badarg/0
         ]),
-        with_setting(reject, [
+        with_setting(false, [
             fun() -> rejects([]) end,
             fun() -> accepts(?ACCEPT) end
         ]),
-        with_setting(accept, [
+        with_setting(true, [
             fun() -> accepts([]) end,
             fun() -> rejects(?REJECT) end,
             fun encode_and_schema_do_not_change/0
@@ -193,13 +194,12 @@ invalid_option_raises_badarg() ->
                 ?assertMatch([{spectra, decode, 5, _} | _], Stacktrace),
                 #{5 := Message} = spectra:format_error(badarg, Stacktrace),
                 ?assertEqual(
-                    "the quoted_booleans option must be accept or reject, got: " ++ Got,
+                    "the quoted_booleans option must be true or false, got: " ++ Got,
                     unicode:characters_to_list(Message)
                 )
         end
      || {Options, Got} <- [
             {[{quoted_booleans, bogus}], "bogus"},
-            {[{quoted_booleans, undefined}], "undefined"},
-            {[quoted_booleans], "true"}
+            {[{quoted_booleans, undefined}], "undefined"}
         ]
     ].

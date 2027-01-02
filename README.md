@@ -128,7 +128,7 @@ Where `Format` is `json_schema`. The `Module` and `Type` arguments are the same 
 
 ### Options
 
-All three functions accept an optional `Options` list as the last argument. `encode` also accepts `{nil_fields, null | omit}` (see [Encoding missing values as `null`](#encoding-missing-values-as-null)), `decode` accepts `{float_decoding, allow_integers | strict}` (see [Decoding `float()`](#decoding-float)) and `{quoted_booleans, accept | reject}` (see [Quoted Booleans](#quoted-booleans)), and `decode` and `schema` accept `{unknown_fields, ignore | reject}` (see [Extra Fields in JSON (Deserialization)](#extra-fields-in-json-deserialization)). Two options skip the outer serialization layer — useful when integrating with a web framework that handles JSON encoding/decoding:
+All three functions accept an optional `Options` list as the last argument. `encode` also accepts `{nil_fields, null | omit}` (see [Encoding missing values as `null`](#encoding-missing-values-as-null)), `decode` accepts `{float_decoding, allow_integers | strict}` (see [Decoding `float()`](#decoding-float)) and `{quoted_booleans, boolean()}` (see [Quoted Booleans](#quoted-booleans)), and `decode` and `schema` accept `{unknown_fields, ignore | reject}` (see [Extra Fields in JSON (Deserialization)](#extra-fields-in-json-deserialization)). Two options skip the outer serialization layer — useful when integrating with a web framework that handles JSON encoding/decoding:
 
 | Option | Function | Effect |
 |--------|----------|--------|
@@ -943,28 +943,28 @@ The behavior depends on whether fields are mandatory (`:=`) or optional (`=>`):
 
 ### Literal Values
 
-- Literal `true` and `false` encode as JSON booleans (`true` / `false`) and reject quoted strings (`"true"`, `"false"`) in value position on decode, unless [`quoted_booleans`](#quoted-booleans) is `accept`. Integer literals, `nil`, `undefined`, and `[]` likewise reject quoted strings in value position.
+- Literal `true` and `false` encode as JSON booleans (`true` / `false`) and reject quoted strings (`"true"`, `"false"`) in value position on decode, unless [`quoted_booleans`](#quoted-booleans) is `true`. Integer literals, `nil`, `undefined`, and `[]` likewise reject quoted strings in value position.
 - In standalone JSON Schemas, single `true` / `false` literals emit `{"enum": [true]}` / `{"enum": [false]}`, while `true | false` emits `{"type": "boolean", "enum": [true, false]}`.
 - Typed atom/boolean literal map keys (such as `#{true | false => binary()}` or `#{nil | active => binary()}`) match their JSON string key forms and emit string `enum` values under `propertyNames`. Integer literal keys in typed maps decode from their string key forms, but raise `{type_not_supported, Field}` in JSON Schema generation.
 
 ### Quoted Booleans
 
-Spectra 0.17 and earlier wrote the literal types `true` and `false` as the strings `"true"` and `"false"`. By default, decoding rejects these strings. To accept them for `true`, `false` and `boolean()`, set `quoted_booleans` to `accept`:
+Spectra 0.17 and earlier wrote the literal types `true` and `false` as the strings `"true"` and `"false"`. By default, decoding rejects these strings. To accept them for `true`, `false` and `boolean()`, set `quoted_booleans` to `true`:
 
 ```erlang
 %% sys.config
-{spectra, [{quoted_booleans, accept}]}
+{spectra, [{quoted_booleans, true}]}
 ```
 
 ```elixir
 # config/config.exs
-config :spectra, :quoted_booleans, :accept
+config :spectra, :quoted_booleans, true
 ```
 
 You can also set it per call, for example when only one source has such JSON:
 
 ```erlang
-spectra:decode(json, my_module, my_type, Json, [{quoted_booleans, accept}]).
+spectra:decode(json, my_module, my_type, Json, [{quoted_booleans, true}]).
 ```
 
 Union members are tried in declaration order, so `boolean() | binary()` decodes `"true"` as `true`, and `binary() | boolean()` decodes it as `<<"true">>`. Encoding always writes JSON booleans, and schemas do not list the strings.

@@ -115,7 +115,8 @@ schema generation.
     pre_decoded
     | {pre_decoded, boolean()}
     | {float_decoding, float_decoding()}
-    | {quoted_booleans, quoted_booleans()}
+    | quoted_booleans
+    | {quoted_booleans, boolean()}
     | {unknown_fields, unknown_fields()}.
 -type encode_option() :: pre_encoded | {pre_encoded, boolean()} | {nil_fields, omit | null}.
 -type schema_option() ::
@@ -158,19 +159,6 @@ How decoding handles whole numbers for `float()`, in all formats. Set it with
 Encoding `float()` always requires an Erlang float regardless of this setting.
 """.
 -type float_decoding() :: allow_integers | strict.
--doc """
-How decoding JSON handles the strings `"true"` and `"false"` for `boolean()` and
-the literal types `true` and `false`. Set it with
-`{spectra, [{quoted_booleans, Value}]}` or per call via `decode/5`.
-
-- `reject` (the default): only JSON booleans are accepted.
-- `accept`: the strings `"true"` and `"false"` are also accepted. Because union
-  members are tried in declaration order, `boolean() | binary()` decodes
-  `"true"` as `true`, and `binary() | boolean()` decodes it as `<<"true">>`.
-
-Encoding always writes JSON booleans, and schemas do not list the strings.
-""".
--type quoted_booleans() :: accept | reject.
 -doc """
 How unknown object keys are handled when decoding JSON objects and generating
 JSON Schemas / OpenAPI schemas. Set it with `{spectra, [{unknown_fields, Value}]}`,
@@ -280,7 +268,6 @@ Return type for codec `decode/6` callbacks. See `spectra_codec`.
     module_types_cache/0,
     nil_fields/0,
     float_decoding/0,
-    quoted_booleans/0,
     unknown_fields/0,
     field_case/0,
     schema_option/0,
@@ -334,10 +321,13 @@ Accepts an options list. Supported options:
   numbers for `float()` for this call only (nested values included). Overrides the
   `float_decoding` application setting (see `t:float_decoding/0`). Raises `badarg`
   when the value is not `allow_integers` or `strict`.
-- `{quoted_booleans, accept | reject}`: Whether decoding JSON accepts the strings
-  `"true"` and `"false"` as booleans, for this call only. Overrides the
-  `quoted_booleans` application setting (see `t:quoted_booleans/0`). Raises
-  `badarg` when the value is not `accept` or `reject`.
+- `quoted_booleans` or `{quoted_booleans, boolean()}`: Whether decoding JSON accepts
+  the strings `"true"` and `"false"` for `boolean()` and the literal types `true`
+  and `false`, for this call only. Overrides the `quoted_booleans` application
+  setting, which is `false` by default. Because union members are tried in
+  declaration order, `boolean() | binary()` then decodes `"true"` as `true`, and
+  `binary() | boolean()` decodes it as `<<"true">>`. Raises `badarg` when the value
+  is not a boolean.
 - `{unknown_fields, ignore | reject}`: Overrides the `unknown_fields` application
   setting for this call only (see `t:unknown_fields/0`). Raises `badarg` when the
   value is not `ignore` or `reject`. The error's stack frame holds the arity
@@ -908,7 +898,7 @@ float_decoding_config(Config, Options) ->
     {ok, sp_config()} | {error, {quoted_booleans, {invalid_option, term()}}}.
 quoted_booleans_config(Config, Options) ->
     case proplists:get_value(quoted_booleans, Options, Config#sp_config.quoted_booleans) of
-        Value when Value =:= accept; Value =:= reject ->
+        Value when is_boolean(Value) ->
             {ok, Config#sp_config{quoted_booleans = Value}};
         Value ->
             {error, {quoted_booleans, {invalid_option, Value}}}
@@ -926,7 +916,7 @@ get_config() ->
             application:get_env(spectra, float_decoding, allow_integers)
         ),
         quoted_booleans = valid_quoted_booleans(
-            application:get_env(spectra, quoted_booleans, reject)
+            application:get_env(spectra, quoted_booleans, false)
         ),
         unknown_fields = valid_unknown_fields(application:get_env(spectra, unknown_fields, ignore)),
         field_case = valid_field_case(application:get_env(spectra, field_case, none))
@@ -949,9 +939,8 @@ valid_float_decoding(allow_integers) -> allow_integers;
 valid_float_decoding(strict) -> strict;
 valid_float_decoding(Value) -> erlang:error({invalid_config, float_decoding, Value}).
 
--spec valid_quoted_booleans(term()) -> quoted_booleans().
-valid_quoted_booleans(accept) -> accept;
-valid_quoted_booleans(reject) -> reject;
+-spec valid_quoted_booleans(term()) -> boolean().
+valid_quoted_booleans(Value) when is_boolean(Value) -> Value;
 valid_quoted_booleans(Value) -> erlang:error({invalid_config, quoted_booleans, Value}).
 
 -spec valid_unknown_fields(term()) -> unknown_fields().
@@ -1001,7 +990,7 @@ format_cause({float_decoding, {invalid_option, Value}}) ->
         "the float_decoding option must be allow_integers or strict, got: ~tp", [Value]
     );
 format_cause({quoted_booleans, {invalid_option, Value}}) ->
-    io_lib:format("the quoted_booleans option must be accept or reject, got: ~tp", [Value]);
+    io_lib:format("the quoted_booleans option must be true or false, got: ~tp", [Value]);
 format_cause({unknown_fields, {invalid_option, Value}}) ->
     io_lib:format("the unknown_fields option must be ignore or reject, got: ~tp", [Value]).
 
